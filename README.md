@@ -49,7 +49,7 @@ WSAppBak.exe --cli --folder "C:\path\manifest-folder" --output "C:\out"
 根CA也带代码签名 EKU，否则信任链断开导致安装失败（`0x800B010A`）。
 
 ### 6. 根CA部署
-根CA自动尝试安装到 `LocalMachine\Root`。若用户非管理员则静默跳过，可用提供的 `install-rootca.ps1`（以管理员身份运行）手动安装。
+根CA自动尝试安装到 `LocalMachine\Root`。若用户非管理员则静默跳过，可用提供的 [`WSAppBak/install-rootca.ps1`](WSAppBak/install-rootca.ps1)（以管理员身份运行）手动安装。
 
 ### 7. Bundle 架构感知
 对 `.msixbundle`/`.appxbundle`，自动检测本机 CPU 架构（`RuntimeInformation.ProcessArchitecture` → x64/arm64/x86）并提取匹配的内层 msix。
@@ -66,7 +66,7 @@ dotnet build WSAppBak\WSAppBak.csproj /p:Platform=x64 /p:RuntimeIdentifier=win10
 
 ```powershell
 # 首次：以管理员身份将根CA安装到系统信任存储
-PowerShell -File install-rootca.ps1
+PowerShell -File WSAppBak\install-rootca.ps1
 
 # 安装 APPX
 Add-AppxPackage path\to\output.appx
