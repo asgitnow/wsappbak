@@ -1,87 +1,80 @@
-# 📱 WSAppBak: Windows App Backuper
+# WSAppBak — Windows Store App Backup & Patch Tool
 
-[![WinUI 3](https://img.shields.io/badge/WinUI-3-blue)](https://docs.microsoft.com/en-us/windows/apps/winui/winui3/)
-[![C#](https://img.shields.io/badge/C%23-Latest-green.svg)](https://docs.microsoft.com/en-us/dotnet/csharp/)
+WSAppBak 是 WinUI 3 桌面程序，用于提取已安装的 Windows App (MSIX/APPX) 包、处理包文件，并产出重新签名的输出包。
 
-WSAPPBak is a powerful and user-friendly WinUI 3 Windows application designed to Backup Windows Application. And Backup Application along with Certificates.
+## 改进（相较于原版）
 
-![WSAPPBak Demo](WSAppBak/WSAppBak/Assets/WSAppBak_Preview.png)
+### 1. 证书复用架构（根CA + 叶证书）
+原版每次备份调用 `MakeCert.exe` 生成新证书，用户需反复安装 `.cer` 文件。改进：
 
-## 🚀 Key Features
+- **根证书（CA）**：首次运行自动创建，带代码签名 EKU（`1.3.6.1.5.5.7.3.3`）。自动安装到 `CurrentUser\Root`。
+- **叶证书**：由根CA签发，主题自动设为 manifest 的 Publisher（与 APPX 签名验证一致）。每次签名自动创建/复用。
+- **PFX 无密码**（与原版 `MakeCert.exe` + `Pvk2Pfx.exe` 行为一致）。
+- 存储在 `%LOCALAPPDATA%\WSAppBak\`，无需用户手动管理。
 
-- 😈 **Paid Apps**: Install Paid Apps for Free
-- 📊 **Backup**: Backup applications alongside Certificates
-- 🎨 **Modern UI**: Sleek and intuitive interface built with WinUI 3
-- 🔄 **Easy to Use**: Easily Get your app with a single click
-- ⚡ **Fast Performance**: Optimized for speed and low resource usage
+### 2. 统一包处理链路
+原版仅支持**已安装应用**。改进后支持多种输入走同一处理管道：
 
-## 🏁 Getting Started
+| 输入 | 方式 |
+|------|------|
+| 已安装应用 | 从 `PackageManager` + `Package.Id` 读取元数据，MakeAppx 直接打包原始目录 |
+| `.appx/.msix` 文件 | ZipFile 解压到工作目录 → 打包 |
+| `.appxbundle/.msixbundle` | 解包 → 按 `RuntimeInformation.ProcessArchitecture` 匹配架构 → 提取内层 msix → 打包 |
+| 文件夹（含 AppxManifest.xml） | 直接引用 → 打包 |
 
-### Prerequisites
+> **`.msixvc` / `.xvc` 不受支持**：这是微软商店游戏交付用的 XVD 容器（头部 0x200 处有 `msft-xvd` 签名），
+> 非 ZIP 结构，数据区由商店许可体系加密，无法离线解包。工具会给出明确诊断而非崩溃；
+> 请通过商店/Xbox app 安装后用「已安装应用」模式备份。
 
-- Windows 10 (Recommended: Windows 11)
-- .NET 5.0 Runtime or later
-- At least 200MB of free disk space
+### 3. WinUI 解包运行
+原版需打包为 MSIX 才能运行（依赖 Visual Studio 的 `DesktopBridge` targets）。改进后：
 
-### Installation
+- `Bootstrap.Initialize(0x10008)` + `ComWrappersSupport.InitializeComWrappers()` 初始化 Windows App Runtime
+- 通过 `dotnet build /p:Platform=x64 /p:RuntimeIdentifier=win10-x64` 直接编译运行
+- 无需 Visual Studio，无 MSIX 打包约束
 
-1. Download the latest release from [GitHub Releases](https://github.com/MadCkull/WSAppBak/releases) page.
-2. Install Dependencies and package Certificates (See [Closed Issues](https://github.com/MadCkull/WSAppBak/issues?q=is%3Aissue+is%3Aclosed) Section for details)
-3. Install Application
-4. Done.
-### or
-1. Clone Repo
-2. Open solution in Visual Studio
-3. Build & Run.
+### 4. CLI 调试模式
+添加 `--cli` 命令行模式，可脱离 GUI 运行完整处理管道：
 
+```powershell
+WSAppBak.exe --cli --installed "AppName" --output "C:\out"
+WSAppBak.exe --cli --file "C:\path\package.msix" --output "C:\out"
+WSAppBak.exe --cli --file "C:\path\bundle.msixbundle" --output "C:\out"
+WSAppBak.exe --cli --folder "C:\path\manifest-folder" --output "C:\out"
+```
 
-## 📘 Usage Guide
+### 5. 签名证书自动匹配
+签名证书的主题（Subject）必须与 APPX manifest 的 `<Identity Publisher="...">` 一致。代码自动从 manifest 读取 Publisher 并设为叶证书主题，签名一次通过。
 
-1. Launch WSAPPBak from your Start menu or desktop shortcut.
-2. Select the Application You want to Backup from the dropdown menu.(Instructions are provided in Help Window)
-3. Choose a destination.
-4. Click "Start" and wait for the process to complete.
+根CA也带代码签名 EKU，否则信任链断开导致安装失败（`0x800B010A`）。
 
-### To Install App:
+### 6. 根CA部署
+根CA自动尝试安装到 `LocalMachine\Root`。若用户非管理员则静默跳过，可用提供的 `install-rootca.ps1`（以管理员身份运行）手动安装。
 
-1. Open Output Folder.
-2. Install Certificates (Detailed Instruction are given in Help Window)
-3. Install Appx File.
-4. Enjoy Paid App for Free. 😈
+### 7. Bundle 架构感知
+对 `.msixbundle`/`.appxbundle`，自动检测本机 CPU 架构（`RuntimeInformation.ProcessArchitecture` → x64/arm64/x86）并提取匹配的内层 msix。
 
-## 🔧 Troubleshooting
+## 构建
 
-Encountering issues? Try these steps:
+```powershell
+dotnet build WSAppBak\WSAppBak.csproj /p:Platform=x64 /p:RuntimeIdentifier=win10-x64
+```
 
-1. Ensure you're running the latest version of **WSAPPBak** and **Windows 11**.
-2. Having issues in installation? Check [Issues](https://github.com/MadCkull/WSAppBak/issues?q=is%3Aissue+is%3Aclosed) Section.
-3. If the problem persists, please [open an issue](https://github.com/MadCkull/WSAppBak/issues) on our GitHub page.
+输出：`bin\x64\Debug\net6.0-windows10.0.19041.0\win10-x64\WSAppBak.exe`
 
-## 🤝 Contributing
+## 部署已签名包
 
-We welcome contributions! Here's how you can help:
+```powershell
+# 首次：以管理员身份将根CA安装到系统信任存储
+PowerShell -File install-rootca.ps1
 
-1. Fork the repository
-2. Create your feature branch (`git checkout -b feature/AmazingFeature`)
-3. Commit your changes (`git commit -m 'Add some AmazingFeature'`)
-4. Push to the branch (`git push origin feature/AmazingFeature`)
-5. Open a Pull Request
+# 安装 APPX
+Add-AppxPackage path\to\output.appx
+```
 
-## ⚠️ Disclaimer
+## 技术栈
 
-  It's crucial to understand that circumventing paid app licensing is illegal and unethical. This repository is intended for educational purposes only. Distributing or using WSAppBak to install paid apps for free violates copyright laws and developer rights.
-
-## 👏 Acknowledgments
-
-- Thanks to [Wapitiii](https://github.com/Wapitiii/WSAppBak.git) (Original Repo)
-- Special thanks to the WinUI 3 team for their excellent framework
-- Icon assets provided by [Iconify](https://iconify.design/)
-
-
-## Note:
-
-It's not 100% accurate, don't expect it to work on every app..
-
----
-
-Made with 😈 intentions by **MadCkull**
+- WinUI 3 (Windows App SDK 1.8)
+- .NET 6.0
+- WSTools: MakeAppx.exe / SignTool.exe / MakeCert.exe / Pvk2Pfx.exe
+- 证书：`System.Security.Cryptography.X509Certificates`

@@ -1,8 +1,13 @@
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.Windows.ApplicationModel.DynamicDependency;
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
+using WSAppBak.Models;
+using WSAppBak.Services;
 
 namespace WSAppBak
 {
@@ -11,6 +16,23 @@ namespace WSAppBak
         [STAThread]
         static void Main(string[] args)
         {
+            if (args.Length > 0 && args[0] == "--cli")
+            {
+                // CLI mode: run processing pipeline without WinUI
+                RunCliAsync(args).GetAwaiter().GetResult();
+                return;
+            }
+
+            // GUI mode
+            try
+            {
+                Bootstrap.Initialize(0x10008);
+            }
+            catch (Exception ex)
+            {
+                LogCrash($"Bootstrap init failed: {ex.Message}");
+            }
+
             WinRT.ComWrappersSupport.InitializeComWrappers();
 
             try
@@ -24,29 +46,207 @@ namespace WSAppBak
             }
             catch (Exception ex)
             {
-                LogException(ex);
+                LogCrash($"App start failed: {ex}");
             }
         }
 
-        private static void LogException(Exception ex)
+        static async Task RunCliAsync(string[] args)
         {
             try
             {
-                // Try to write to LocalState if package info is available
-                string logPath = Path.Combine(Windows.Storage.ApplicationData.Current.LocalFolder.Path, "early_crash.log");
-                string message = $"[{DateTime.Now}] CRITICAL STARTUP CRASH: {ex.Message}\nStack Trace: {ex.StackTrace}\n\n";
-                File.AppendAllText(logPath, message);
+                Bootstrap.Initialize(0x10008);
+                Console.WriteLine("[CLI] Bootstrap OK");
             }
-            catch
+            catch (Exception ex)
             {
-                // Fallback: try writing to a known temp location if Package identity fails
-                try 
-                {
-                     string tempPath = Path.Combine(Path.GetTempPath(), "WSAppBak_Crash.log");
-                     File.AppendAllText(tempPath, $"[{DateTime.Now}] Fallback Crash Log: {ex.ToString()}");
-                }
-                catch { }
+                Console.WriteLine($"[CLI] Bootstrap warning: {ex.Message}");
             }
+
+            WinRT.ComWrappersSupport.InitializeComWrappers();
+
+            string outputPath = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.Desktop),
+                "WSAppBak_CLI_Test");
+
+            for (int i = 1; i < args.Length; i++)
+            {
+                if (args[i] == "--output" && i + 1 < args.Length)
+                    outputPath = args[++i];
+            }
+
+            Directory.CreateDirectory(outputPath);
+            Console.WriteLine($"[CLI] Output: {outputPath}");
+
+            for (int i = 1; i < args.Length; i++)
+            {
+                if (args[i] == "--installed" && i + 1 < args.Length)
+                {
+                    var appName = args[++i];
+                    Console.WriteLine($"[CLI] Processing installed app: {appName}");
+                    await RunStepSafeAsync(() => ProcessInstalledAppAsync(appName, outputPath));
+                }
+                else if (args[i] == "--file" && i + 1 < args.Length)
+                {
+                    var filePath = args[++i];
+                    Console.WriteLine($"[CLI] Processing file: {filePath}");
+                    await RunStepSafeAsync(() => ProcessFileAsync(filePath, outputPath));
+                }
+                else if (args[i] == "--folder" && i + 1 < args.Length)
+                {
+                    var folderPath = args[++i];
+                    Console.WriteLine($"[CLI] Processing folder: {folderPath}");
+                    await RunStepSafeAsync(() => ProcessFolderAsync(folderPath, outputPath));
+                }
+            }
+
+            Console.WriteLine("[CLI] Done");
+        }
+
+        /// <summary>
+        /// 包装单个处理步骤：异常转为 [CLI] FAILED 输出，不中断后续步骤、不崩进程。
+        /// </summary>
+        static async Task RunStepSafeAsync(Func<Task> step)
+        {
+            try
+            {
+                await step();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[CLI] FAILED: {ex.Message}");
+            }
+        }
+
+        static async Task ProcessInstalledAppAsync(string appName, string outputPath)
+        {
+            var retrieval = new AppRetrievalService();
+            var apps = await retrieval.GetInstalledAppsAsync();
+            var app = apps.FirstOrDefault(a =>
+                a.Name.Contains(appName, StringComparison.OrdinalIgnoreCase) &&
+                a.InstalledPath != null);
+
+            if (app == null)
+            {
+                Console.WriteLine($"[CLI] Installed app '{appName}' not found. Available:");
+                foreach (var a in apps.Where(x => x.InstalledPath != null).Take(20))
+                    Console.WriteLine($"  - {a.Name}  [{a.InstalledPath}]");
+                return;
+            }
+
+            Console.WriteLine($"[CLI] Found: {app.Name}");
+            Console.WriteLine($"[CLI] Path: {app.InstalledPath}");
+            Console.WriteLine($"[CLI] Publisher: {app.Publisher}");
+            Console.WriteLine($"[CLI] Version: {app.Version}");
+
+            // Step 1: Create PackageSource
+            Console.WriteLine("[CLI] Step 1: Creating PackageSource...");
+            var source = await PackageSource.FromInstalledAppAsync(app,
+                new Progress<string>(m => Console.WriteLine($"  {m}")));
+            Console.WriteLine($"[CLI]   WorkingDirectory: {source.WorkingDirectory}");
+            Console.WriteLine($"[CLI]   ManifestPath: {source.ManifestPath}");
+            Console.WriteLine($"[CLI]   Manifest exists: {File.Exists(source.ManifestPath)}");
+
+            // Step 2: Process
+            Console.WriteLine("[CLI] Step 2: Running processing pipeline...");
+            var processing = new PackageProcessingService();
+            await processing.InitializeAsync(new Progress<string>(m => Console.WriteLine($"  {m}")));
+
+            var options = new ProcessingOptions
+            {
+                OutputPath = outputPath,
+                Repackage = true,
+                Sign = true
+            };
+
+            var result = await processing.ProcessAsync(source, options,
+                new Progress<string>(m => Console.WriteLine($"  {m}")));
+
+            if (result.Success)
+                Console.WriteLine($"[CLI] SUCCESS: {result.OutputFilePath}");
+            else
+                Console.WriteLine($"[CLI] FAILED: {result.Message}");
+        }
+
+        static async Task ProcessFileAsync(string filePath, string outputPath)
+        {
+            if (!File.Exists(filePath))
+            {
+                Console.WriteLine($"[CLI] File not found: {filePath}");
+                return;
+            }
+
+            Console.WriteLine($"[CLI] File size: {new FileInfo(filePath).Length} bytes");
+
+            Console.WriteLine("[CLI] Step 1: Creating PackageSource...");
+            var source = await PackageSource.FromPackageFileAsync(filePath,
+                new Progress<string>(m => Console.WriteLine($"  {m}")));
+            Console.WriteLine($"[CLI]   WorkingDirectory: {source.WorkingDirectory}");
+            Console.WriteLine($"[CLI]   ManifestPath: {source.ManifestPath}");
+            Console.WriteLine($"[CLI]   Manifest exists: {File.Exists(source.ManifestPath)}");
+
+            Console.WriteLine("[CLI] Step 2: Running processing pipeline...");
+            var processing = new PackageProcessingService();
+            await processing.InitializeAsync(new Progress<string>(m => Console.WriteLine($"  {m}")));
+
+            var options = new ProcessingOptions
+            {
+                OutputPath = outputPath,
+                Repackage = true,
+                Sign = true
+            };
+
+            var result = await processing.ProcessAsync(source, options,
+                new Progress<string>(m => Console.WriteLine($"  {m}")));
+
+            if (result.Success)
+                Console.WriteLine($"[CLI] SUCCESS: {result.OutputFilePath}");
+            else
+                Console.WriteLine($"[CLI] FAILED: {result.Message}");
+        }
+
+        static async Task ProcessFolderAsync(string folderPath, string outputPath)
+        {
+            if (!Directory.Exists(folderPath))
+            {
+                Console.WriteLine($"[CLI] Folder not found: {folderPath}");
+                return;
+            }
+
+            Console.WriteLine("[CLI] Step 1: Creating PackageSource...");
+            var source = await PackageSource.FromFolderAsync(folderPath,
+                new Progress<string>(m => Console.WriteLine($"  {m}")));
+            Console.WriteLine($"[CLI]   WorkingDirectory: {source.WorkingDirectory}");
+            Console.WriteLine($"[CLI]   ManifestPath: {source.ManifestPath}");
+            Console.WriteLine($"[CLI]   Manifest exists: {File.Exists(source.ManifestPath)}");
+
+            Console.WriteLine("[CLI] Step 2: Running processing pipeline...");
+            var processing = new PackageProcessingService();
+            await processing.InitializeAsync(new Progress<string>(m => Console.WriteLine($"  {m}")));
+
+            var options = new ProcessingOptions
+            {
+                OutputPath = outputPath,
+                Repackage = true,
+                Sign = true
+            };
+
+            var result = await processing.ProcessAsync(source, options,
+                new Progress<string>(m => Console.WriteLine($"  {m}")));
+
+            if (result.Success)
+                Console.WriteLine($"[CLI] SUCCESS: {result.OutputFilePath}");
+            else
+                Console.WriteLine($"[CLI] FAILED: {result.Message}");
+        }
+
+        private static void LogCrash(string message)
+        {
+            try
+            {
+                string logPath = Path.Combine(Path.GetTempPath(), "WSAppBak_Crash.log");
+                File.AppendAllText(logPath, $"[{DateTime.Now}] {message}\n");
+            }
+            catch { }
         }
     }
 }

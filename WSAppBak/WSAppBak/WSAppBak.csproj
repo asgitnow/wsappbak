@@ -121,13 +121,16 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.7.250606001" />
-    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4188" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4654" />
     <Manifest Include="$(ApplicationManifest)" />
   </ItemGroup>
 
   <ItemGroup>
     <Content Update="Assets\WSAppBak_Preview.png">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Update="Assets\app.ico">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
   </ItemGroup>
@@ -137,4 +140,14 @@
       <Generator>MSBuild:Compile</Generator>
     </Page>
   </ItemGroup>
+
+  <!-- Copy Package project resources to output -->
+  <Target Name="CopyPackageResources" AfterTargets="Build">
+    <ItemGroup>
+      <_PackageImages Include="..\WSAppBak (Package)\Images\*.png" />
+      <_PackageRootImages Include="..\WSAppBak (Package)\*.png" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_PackageImages)" DestinationFolder="$(OutDir)\Images" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_PackageRootImages)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

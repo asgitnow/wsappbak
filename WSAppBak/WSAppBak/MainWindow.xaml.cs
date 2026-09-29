@@ -2,11 +2,15 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Windowing;
 using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
 using Microsoft.UI;
 using WSAppBak.ViewModels;
 using WSAppBak.Models;
-using System.Linq;
+using WSAppBak.Services;
 using Windows.Storage.Pickers;
+using Windows.Storage;
 
 namespace WSAppBak
 {
@@ -18,75 +22,102 @@ namespace WSAppBak
         {
             InitializeComponent();
             ViewModel = new MainViewModel();
-            
-            // Subscribe to help request
+
             ViewModel.RequestOpenHelp += (s, e) =>
             {
                 var window = new HelpWindow();
                 window.Activate();
             };
 
-            // Subscribe to folder picker request
             ViewModel.RequestFolderPicker += async (s, e) =>
             {
                 var folderPicker = new FolderPicker();
                 folderPicker.FileTypeFilter.Add("*");
-                
                 var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
                 WinRT.Interop.InitializeWithWindow.Initialize(folderPicker, hwnd);
-
                 var folder = await folderPicker.PickSingleFolderAsync();
                 if (folder != null)
-                {
                     ViewModel.OutputPath = folder.Path;
-                }
             };
 
-            InitializeWindow();
-            
-            // Log current directory (keep as simple logging if needed, or remove if irrelevant, strictly following refactoring)
-            // The original had logging, I'll assume it's nice to keep but maybe less obtrusive.
-        }
+            ViewModel.RequestOpenPackageFile += async (s, e) => await OpenPackageFileAsync();
+            ViewModel.RequestOpenPackageFolder += async (s, e) => await OpenPackageFolderAsync();
 
-        private void InitializeWindow()
-        {
-            SetWindowSize(1800, 950, false);
-            ExtendsContentIntoTitleBar = true;
-            
-            // Set title bar if needed, but in WinUI 3 with ExtendsContentIntoTitleBar, 
-            // we usually set SetTitleBar(AppTitleBar).
-            // Original code didn't seem to call SetTitleBar explicity in the snippets I saw, 
-            // but defined a Border x:Name="AppTitleBar". 
-            // Let's ensure it works.
-            SetTitleBar(AppTitleBar);
-        }
-
-        private void SetWindowSize(int width, int height, bool resizable)
-        {
+            // Basic window setup
             var hWnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
             var windowId = Win32Interop.GetWindowIdFromWindow(hWnd);
             var appWindow = AppWindow.GetFromWindowId(windowId);
+            appWindow.Resize(new Windows.Graphics.SizeInt32 { Width = 820, Height = 860 });
+            appWindow.Title = "WSAppBak - WinStore App Backup";
 
-            appWindow.Resize(new Windows.Graphics.SizeInt32 { Width = width, Height = height });
+            // Set app icon
+            var iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app.ico");
+            if (File.Exists(iconPath))
+                appWindow.SetIcon(iconPath);
+        }
 
-            if (appWindow.Presenter is OverlappedPresenter overlappedPresenter)
+        private async Task OpenPackageFileAsync()
+        {
+            var filePicker = new FileOpenPicker();
+            filePicker.FileTypeFilter.Add(".appx");
+            filePicker.FileTypeFilter.Add(".msix");
+            filePicker.FileTypeFilter.Add(".appxbundle");
+            filePicker.FileTypeFilter.Add(".msixbundle");
+
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            WinRT.Interop.InitializeWithWindow.Initialize(filePicker, hwnd);
+
+            var file = await filePicker.PickSingleFileAsync();
+            if (file == null) return;
+
+            try
             {
-                overlappedPresenter.IsResizable = resizable;
-                overlappedPresenter.IsMaximizable = resizable;
+                var source = await PackageSource.FromPackageFileAsync(
+                    file.Path, new Progress<string>(msg => ViewModel.InfoText = msg));
+
+                ViewModel.SetExternalPackageSource(source);
+                AppSearchBox.Text = source.PackageName;
+                ViewModel.InfoText = $"Loaded package: {source.PackageName}";
+            }
+            catch (Exception ex)
+            {
+                ViewModel.InfoText = $"Failed to load package: {ex.Message}";
+            }
+        }
+
+        private async Task OpenPackageFolderAsync()
+        {
+            var folderPicker = new FolderPicker();
+            folderPicker.FileTypeFilter.Add("*");
+
+            var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            WinRT.Interop.InitializeWithWindow.Initialize(folderPicker, hwnd);
+
+            var folder = await folderPicker.PickSingleFolderAsync();
+            if (folder == null) return;
+
+            try
+            {
+                var source = await PackageSource.FromFolderAsync(
+                    folder.Path, new Progress<string>(msg => ViewModel.InfoText = msg));
+
+                ViewModel.SetExternalPackageSource(source);
+                AppSearchBox.Text = source.PackageName;
+                ViewModel.InfoText = $"Loaded package from folder: {source.PackageName}";
+            }
+            catch (Exception ex)
+            {
+                ViewModel.InfoText = $"Failed to load package: {ex.Message}";
             }
         }
 
         private void AppSearchBox_TextChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
         {
-            if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
+            if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput && ViewModel.AllInstalledApps != null)
             {
-                var query = sender.Text;
-                if (ViewModel.AllInstalledApps != null)
-                {
-                    sender.ItemsSource = ViewModel.AllInstalledApps
-                        .Where(app => app.Name.Contains(query, StringComparison.OrdinalIgnoreCase))
-                        .ToList();
-                }
+                sender.ItemsSource = ViewModel.AllInstalledApps
+                    .Where(app => app.Name.Contains(sender.Text, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
             }
         }
 
@@ -101,6 +132,5 @@ namespace WSAppBak
 
         public Visibility BoolToVis(bool b) => b ? Visibility.Visible : Visibility.Collapsed;
         public Visibility InverseBoolToVis(bool b) => b ? Visibility.Collapsed : Visibility.Visible;
-
     }
 }

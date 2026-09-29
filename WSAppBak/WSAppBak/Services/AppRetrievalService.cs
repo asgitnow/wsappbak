@@ -48,6 +48,9 @@ namespace WSAppBak.Services
             "Microsoft.XboxGameCallableUI",
             "Microsoft.XboxIdentityProvider",
             "Microsoft.YourPhone",
+            "Microsoft.WindowsAppRuntime",
+            "Microsoft.DesktopAppInstaller",
+            "Microsoft.Store",
         };
 
         public async Task<List<InstalledApp>> GetInstalledAppsAsync()
@@ -70,16 +73,9 @@ namespace WSAppBak.Services
                     var installedLocation = package.InstalledLocation;
                     if (installedLocation == null) continue;
 
-                    var manifestPath = Path.Combine(installedLocation.Path, "AppxManifest.xml");
-                    if (File.Exists(manifestPath))
-                    {
-                        installedApps.Add(new InstalledApp
-                        {
-                            Name = package.DisplayName,
-                            ManifestPath = manifestPath,
-                            IconSource = await GetAppIconAsync(package)
-                        });
-                    }
+                    var app = InstalledApp.FromPackage(package);
+                    app.IconSource = await GetAppIconAsync(package);
+                    installedApps.Add(app);
                 }
                 catch (Exception)
                 {

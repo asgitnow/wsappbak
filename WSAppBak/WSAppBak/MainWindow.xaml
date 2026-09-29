@@ -14,132 +14,127 @@
     </Window.SystemBackdrop>
 
     <Grid Margin="20">
-        
-        <!-- App Title Bar -->
-        <Border x:Name="AppTitleBar" 
-                Background="Transparent"
-                Height="28" 
-                VerticalAlignment="Top">
-            <TextBlock x:Name="AppTitle" 
-                       VerticalAlignment="Center" 
-                       Margin="12,0,0,0" 
-                       Style="{StaticResource CaptionTextBlockStyle}"/>
-        </Border>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
 
-        <!-- Splash Screen / Loading Indicator -->
-        <StackPanel x:Name="SplashPanel"
+        <!-- Title -->
+        <TextBlock Grid.Row="0"
+                   Text="WinStore App Backup"
+                   Style="{StaticResource TitleTextBlockStyle}"
+                   FontSize="24"
+                   HorizontalAlignment="Center"
+                   Margin="0,20,0,10"/>
+
+        <!-- Splash / Loading -->
+        <StackPanel Grid.Row="1"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"
                     Visibility="{x:Bind BoolToVis(ViewModel.IsSplashVisible), Mode=OneWay}">
-             <ProgressRing IsActive="True" Width="50" Height="50"/>
+             <ProgressRing IsActive="True" Width="40" Height="40"/>
              <TextBlock Text="Loading Apps..." Margin="0,10,0,0" HorizontalAlignment="Center"/>
         </StackPanel>
 
         <!-- Main Content -->
-        <Grid x:Name="MainGrid" Visibility="{x:Bind BoolToVis(ViewModel.IsContentVisible), Mode=OneWay}">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-            </Grid.RowDefinitions>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-            
-            <!-- Main Title -->
-            <TextBlock Grid.Row="1" 
-                       Grid.ColumnSpan="2" 
-                       Text="WinStore App Backup" 
-                       Style="{StaticResource TitleTextBlockStyle}"
-                       FontSize="28" 
-                       Margin="0,40,0,30" 
-                       HorizontalAlignment="Center"/>
+        <ScrollViewer Grid.Row="1" Visibility="{x:Bind BoolToVis(ViewModel.IsContentVisible), Mode=OneWay}"
+                      HorizontalScrollBarVisibility="Disabled">
+            <Grid HorizontalAlignment="Center">
+                <StackPanel Spacing="12" Margin="0,10,0,0" MaxWidth="600" HorizontalAlignment="Left">
 
-            <!-- App Selection -->
-            <TextBlock Grid.Row="2" 
-                       Text="Select App:" 
-                       Style="{StaticResource BodyTextBlockStyle}"
-                       VerticalAlignment="Center" 
-                       Margin="0,0,20,0"/>
-            <AutoSuggestBox x:Name="AppSearchBox"
-                            Grid.Row="2"
-                            Grid.Column="1"
-                            PlaceholderText="Search for an app..."
-                            QueryIcon="Find"
-                            TextChanged="AppSearchBox_TextChanged"
-                            SuggestionChosen="AppSearchBox_SuggestionChosen"
+                <!-- App Selection -->
+                <TextBlock Text="Select App:" Style="{StaticResource BodyTextBlockStyle}"/>
+                <AutoSuggestBox x:Name="AppSearchBox"
+                                PlaceholderText="Search for an app..."
+                                QueryIcon="Find"
+                                TextChanged="AppSearchBox_TextChanged"
+                                SuggestionChosen="AppSearchBox_SuggestionChosen"
+                                IsEnabled="{x:Bind ViewModel.IsControlsEnabled, Mode=OneWay}"
+                                MinWidth="320" MaxWidth="500"
+                                HorizontalAlignment="Left">
+                    <AutoSuggestBox.ItemTemplate>
+                        <DataTemplate x:DataType="models:InstalledApp">
+                            <StackPanel Orientation="Horizontal">
+                                <Image Source="{x:Bind IconSource}" Width="20" Height="20" Margin="0,0,10,0"/>
+                                <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </DataTemplate>
+                    </AutoSuggestBox.ItemTemplate>
+                </AutoSuggestBox>
+
+                <!-- Or Open Package -->
+                <TextBlock Text="Or load from file:" Style="{StaticResource BodyTextBlockStyle}"/>
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                    <Button x:Name="OpenPackageButton"
+                            Content="Open .appx/.msix"
+                            Command="{x:Bind ViewModel.OpenPackageCommand}"
+                            IsEnabled="{x:Bind ViewModel.IsControlsEnabled, Mode=OneWay}"/>
+                    <Button x:Name="OpenFolderButton"
+                            Content="Open Folder"
+                            Command="{x:Bind ViewModel.OpenFolderCommand}"
+                            IsEnabled="{x:Bind ViewModel.IsControlsEnabled, Mode=OneWay}"/>
+                </StackPanel>
+
+                <!-- Output Path -->
+                <TextBlock Text="Output Path:" Style="{StaticResource BodyTextBlockStyle}"/>
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                    <TextBox x:Name="OutputPath"
+                             Text="{x:Bind ViewModel.OutputPath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                             IsEnabled="{x:Bind ViewModel.IsControlsEnabled, Mode=OneWay}"
+                             MinWidth="320" MaxWidth="500"/>
+                    <Button Content="Browse..."
+                            Command="{x:Bind ViewModel.BrowseCommand}"
+                            IsEnabled="{x:Bind ViewModel.IsControlsEnabled, Mode=OneWay}"/>
+                </StackPanel>
+
+                <!-- Certificate Status -->
+                <TextBlock Text="Certificate:" Style="{StaticResource BodyTextBlockStyle}"/>
+                <StackPanel Orientation="Horizontal" Spacing="10">
+                    <TextBlock Text="{x:Bind ViewModel.CertificateStatus, Mode=OneWay}"
+                               VerticalAlignment="Center"/>
+                    <Button Content="Regenerate"
+                            Command="{x:Bind ViewModel.RegenerateCertCommand}"
                             IsEnabled="{x:Bind ViewModel.IsControlsEnabled, Mode=OneWay}"
-                            MinWidth="300"
-                            MaxWidth="500"
-                            HorizontalAlignment="Stretch">
-                <AutoSuggestBox.ItemTemplate>
-                    <DataTemplate x:DataType="models:InstalledApp">
-                        <StackPanel Orientation="Horizontal">
-                            <Image Source="{x:Bind IconSource}" Width="20" Height="20" Margin="0,0,10,0"/>
-                            <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </DataTemplate>
-                </AutoSuggestBox.ItemTemplate>
-            </AutoSuggestBox>
+                            FontSize="12" Padding="8,2"/>
+                    <Button Content="Delete Certs"
+                            Command="{x:Bind ViewModel.DeleteCertCommand}"
+                            IsEnabled="{x:Bind ViewModel.IsControlsEnabled, Mode=OneWay}"
+                            FontSize="12" Padding="8,2"/>
+                </StackPanel>
 
-            <!-- Output Path -->
-            <TextBlock Grid.Row="3" 
-                       Text="Output Path:" 
-                       Style="{StaticResource BodyTextBlockStyle}"
-                       VerticalAlignment="Center" 
-                       Margin="0,50,20,0"/>
-            <Grid Grid.Row="3" Grid.Column="1" Margin="0,50,0,0" MinWidth="300" MaxWidth="500" HorizontalAlignment="Left">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <TextBox x:Name="OutputPath" 
-                         Text="{x:Bind ViewModel.OutputPath, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                         IsEnabled="{x:Bind ViewModel.IsControlsEnabled, Mode=OneWay}"
-                         HorizontalAlignment="Stretch" />
-                <Button Grid.Column="1" 
-                        Content="Browse..." 
-                        Command="{x:Bind ViewModel.BrowseCommand}" 
-                        IsEnabled="{x:Bind ViewModel.IsControlsEnabled, Mode=OneWay}"
-                        Margin="10,0,0,0" />
+                <!-- Action Buttons -->
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Spacing="10" Margin="0,10,0,0">
+                    <Button x:Name="StartButton"
+                            Content="Start"
+                            Command="{x:Bind ViewModel.StartCommand}"
+                            IsEnabled="{x:Bind ViewModel.IsControlsEnabled, Mode=OneWay}"
+                            Width="85"/>
+                    <Button x:Name="HelpButton"
+                            Content="?"
+                            Width="32" Height="32"
+                            CornerRadius="16"
+                            Command="{x:Bind ViewModel.HelpCommand}"/>
+                </StackPanel>
+
+            </StackPanel>
             </Grid>
+        </ScrollViewer>
 
-            <!-- Buttons -->
-            <StackPanel Grid.Row="5" 
-                        Grid.Column="1" 
-                        Orientation="Horizontal" 
-                        HorizontalAlignment="Right" 
-                        Margin="0,30,31,0">
-                <Button x:Name="StartButton" 
-                        Content="Start"
-                        Command="{x:Bind ViewModel.StartCommand}"
-                        IsEnabled="{x:Bind ViewModel.IsControlsEnabled, Mode=OneWay}"
-                        Margin="0,0,10,0"
-                        Width="85"/>
-                <Button x:Name="HelpButton"  
-                        Content="?" 
-                        Width="32" 
-                        Height="32"
-                        CornerRadius="16" 
-                        Command="{x:Bind ViewModel.HelpCommand}" />
-            </StackPanel>
-
-            <!-- Info Text & Progress -->
-            <StackPanel Grid.Row="6" Grid.ColumnSpan="2" VerticalAlignment="Bottom" Margin="0,20,0,0" Spacing="10">
-                <ProgressBar IsIndeterminate="True" 
-                             Visibility="{x:Bind BoolToVis(ViewModel.IsBusy), Mode=OneWay}" 
-                             HorizontalAlignment="Stretch"/>
-                
-                <InfoBar IsOpen="{x:Bind ViewModel.InfoBarIsOpen, Mode=OneWay}"
-                         Severity="{x:Bind ViewModel.InfoBarSeverity, Mode=OneWay}"
-                         Message="{x:Bind ViewModel.InfoText, Mode=OneWay}"
-                         IsClosable="False" />
-            </StackPanel>
-        </Grid>
+        <!-- Info & Progress -->
+        <StackPanel Grid.Row="3" Spacing="8" Margin="0,8,0,0">
+            <TextBlock Text="{x:Bind ViewModel.InfoText, Mode=OneWay}"
+                       Visibility="{x:Bind BoolToVis(ViewModel.IsBusy), Mode=OneWay}"
+                       Style="{StaticResource BodyTextBlockStyle}"
+                       FontSize="14" Foreground="{ThemeResource SystemAccentColor}"
+                       TextWrapping="NoWrap"/>
+            <ProgressBar IsIndeterminate="True"
+                         Visibility="{x:Bind BoolToVis(ViewModel.IsBusy), Mode=OneWay}"/>
+            <InfoBar IsOpen="{x:Bind ViewModel.InfoBarIsOpen, Mode=OneWay}"
+                     Severity="{x:Bind ViewModel.InfoBarSeverity, Mode=OneWay}"
+                     Message="{x:Bind ViewModel.InfoText, Mode=OneWay}"
+                     IsClosable="False"/>
+        </StackPanel>
     </Grid>
 </Window>

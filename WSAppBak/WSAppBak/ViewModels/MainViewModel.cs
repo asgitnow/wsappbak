@@ -5,7 +5,6 @@ using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks;
-using System.Xml;
 using System.Text.RegularExpressions;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -17,39 +16,53 @@ namespace WSAppBak.ViewModels
     public class MainViewModel : INotifyPropertyChanged
     {
         private readonly AppRetrievalService _appRetrievalService;
-        private readonly AppPackageService _appPackageService;
+        private readonly PackageProcessingService _processingService;
+        private readonly CertificateService _certificateService;
 
         private List<InstalledApp> _allInstalledApps;
         private InstalledApp _selectedApp;
         private string _outputPath;
         private string _infoText;
         private bool _isBusy;
-        private bool _isControlsEnabled = true; // Default true
-        private WSAppInfo _currentAppInfo;
+        private bool _isControlsEnabled = true;
+        private string _certificateStatus;
+        private bool _isCertificateReady;
 
         private bool _infoBarIsOpen;
         private InfoBarSeverity _infoBarSeverity = InfoBarSeverity.Informational;
+
+        // 当前处理的包源（来自文件或文件夹）
+        private PackageSource _externalPackageSource;
 
         public event PropertyChangedEventHandler PropertyChanged;
 
         public MainViewModel()
         {
             _appRetrievalService = new AppRetrievalService();
-            _appPackageService = new AppPackageService();
+            _processingService = new PackageProcessingService();
+            _certificateService = _processingService.CertificateService;
 
             StartCommand = new RelayCommand(async () => await StartProcessAsync(), CanStart);
             HelpCommand = new RelayCommand(OpenHelp);
             BrowseCommand = new RelayCommand(OpenFolderPicker);
+            OpenPackageCommand = new RelayCommand(OpenPackageFile);
+            OpenFolderCommand = new RelayCommand(OpenPackageFolder);
+            RegenerateCertCommand = new RelayCommand(async () => await RegenerateCertificateAsync());
+            DeleteCertCommand = new RelayCommand(async () => await DeleteCertificateAsync());
 
             // Set default output path
             OutputPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "WSAppBak");
-            
-            _ = LoadAppsAsync();
+
+            _ = InitializeAsync();
         }
 
         public RelayCommand StartCommand { get; }
         public RelayCommand HelpCommand { get; }
         public RelayCommand BrowseCommand { get; }
+        public RelayCommand OpenPackageCommand { get; }
+        public RelayCommand OpenFolderCommand { get; }
+        public RelayCommand RegenerateCertCommand { get; }
+        public RelayCommand DeleteCertCommand { get; }
 
         private bool _isLoadingApps = true;
 
@@ -61,7 +74,6 @@ namespace WSAppBak.ViewModels
 
         public bool IsContentVisible => !IsLoadingApps;
         public bool IsSplashVisible => IsLoadingApps;
-
 
         public List<InstalledApp> AllInstalledApps
         {
@@ -121,13 +133,35 @@ namespace WSAppBak.ViewModels
             set { _isBusy = value; OnPropertyChanged(); }
         }
 
+        public string CertificateStatus
+        {
+            get => _certificateStatus;
+            set { _certificateStatus = value; OnPropertyChanged(); }
+        }
 
-        private async Task LoadAppsAsync()
+        public bool IsCertificateReady
+        {
+            get => _isCertificateReady;
+            set { _isCertificateReady = value; OnPropertyChanged(); }
+        }
+
+        /// <summary>
+        /// 是否有外部包源（文件或文件夹）
+        /// </summary>
+        public bool HasExternalPackageSource => _externalPackageSource != null;
+
+        private async Task InitializeAsync()
         {
             IsLoadingApps = true;
             IsControlsEnabled = false;
+
             try
             {
+                // 初始化证书服务
+                await _processingService.InitializeAsync(new Progress<string>(msg => InfoText = msg));
+                UpdateCertificateStatus();
+
+                // 加载已安装应用
                 AllInstalledApps = await _appRetrievalService.GetInstalledAppsAsync();
             }
             finally
@@ -137,9 +171,25 @@ namespace WSAppBak.ViewModels
             }
         }
 
+        private void UpdateCertificateStatus()
+        {
+            var rootCert = _certificateService.GetRootCertificateInfo();
+            if (rootCert != null)
+            {
+                CertificateStatus = $"Root CA: Valid until {rootCert.NotAfter:yyyy-MM-dd}";
+                IsCertificateReady = true;
+            }
+            else
+            {
+                CertificateStatus = "Certificate not initialized";
+                IsCertificateReady = false;
+            }
+        }
+
         private bool CanStart()
         {
-            return SelectedApp != null && !string.IsNullOrWhiteSpace(OutputPath) && !IsBusy;
+            bool hasSource = SelectedApp != null || HasExternalPackageSource;
+            return hasSource && !string.IsNullOrWhiteSpace(OutputPath) && !IsBusy;
         }
 
         private async Task StartProcessAsync()
@@ -152,15 +202,49 @@ namespace WSAppBak.ViewModels
 
             try
             {
-                await RunBackupProcessAsync();
-                await RenameOutputFilesAsync();
-                InfoText = "Process Completed Successfully.";
-                InfoBarSeverity = InfoBarSeverity.Success;
-                InfoBarIsOpen = true;
+                PackageSource source;
+
+                // 确定包源
+                if (HasExternalPackageSource)
+                {
+                    source = _externalPackageSource;
+                    _externalPackageSource = null;
+                }
+                else if (SelectedApp != null)
+                {
+                    source = await PackageSource.FromInstalledAppAsync(SelectedApp,
+                        new Progress<string>(msg => InfoText = msg));
+                }
+                else
+                {
+                    throw new InvalidOperationException("No package source selected.");
+                }
+
+                // 使用统一处理链路
+                var options = new ProcessingOptions
+                {
+                    OutputPath = OutputPath.Trim('"'),
+                    Repackage = true,
+                    Sign = true
+                };
+
+                var result = await _processingService.ProcessAsync(source, options,
+                    new Progress<string>(msg => InfoText = msg));
+
+                if (result.Success)
+                {
+                    InfoText = $"Success! Output: {result.OutputFilePath}";
+                    InfoBarSeverity = InfoBarSeverity.Success;
+                    InfoBarIsOpen = true;
+                }
+                else
+                {
+                    throw new Exception(result.Message);
+                }
             }
             catch (Exception ex)
             {
-                InfoText = $"An error occurred: {ex.Message}";
+                InfoText = $"Error: {ex}";
                 InfoBarSeverity = InfoBarSeverity.Error;
                 InfoBarIsOpen = true;
             }
@@ -172,130 +256,76 @@ namespace WSAppBak.ViewModels
             }
         }
 
-
-        private async Task RunBackupProcessAsync()
+        private void OpenPackageFile()
         {
-             InfoText = "Please Wait...";
-             InfoBarSeverity = InfoBarSeverity.Informational;
-             InfoBarIsOpen = true;
-             
-             // Prepare App Info
-             var wsAppPath = SelectedApp.ManifestPath.Substring(0, SelectedApp.ManifestPath.LastIndexOf('\\'));
-             var appName = CleanAppName(SelectedApp.Name);
-             var wsAppOutputPath = Path.Combine(OutputPath.Trim('"'), appName);
-
-             if (!File.Exists(SelectedApp.ManifestPath))
-             {
-                 throw new FileNotFoundException($"Invalid App Path. AppxManifest.xml not found!");
-             }
-
-             if (Directory.Exists(wsAppOutputPath))
-             {
-                 Directory.Delete(wsAppOutputPath, true);
-             }
-             Directory.CreateDirectory(wsAppOutputPath);
-
-             _currentAppInfo = new WSAppInfo
-             {
-                 Path = wsAppPath,
-                 OutputPath = wsAppOutputPath,
-                 FileName = Path.GetFileName(wsAppPath)
-             };
-
-            await ReadAppManifestAsync(_currentAppInfo);
-
-            await _appPackageService.CreateAppxPackageAsync(_currentAppInfo, UpdateStatus);
-            await _appPackageService.CreateCertificatesAsync(_currentAppInfo, UpdateStatus);
-            await _appPackageService.SignAppAsync(_currentAppInfo, UpdateStatus);
-            
-            UpdateStatus("Package Signing succeeded. Please install the '.cer' files before installing Application");
-        }
-        
-        private void UpdateStatus(string message)
-        {
-            InfoText = message;
+            RequestOpenPackageFile?.Invoke(this, EventArgs.Empty);
         }
 
-        private async Task ReadAppManifestAsync(WSAppInfo wsAppInfo)
+        private void OpenPackageFolder()
         {
-            var xmlPath = Path.Combine(wsAppInfo.Path, "AppxManifest.xml");
-            var settings = new XmlReaderSettings { Async = true };
-            using var xmlReader = XmlReader.Create(xmlPath, settings);
-            while (await xmlReader.ReadAsync())
+            RequestOpenPackageFolder?.Invoke(this, EventArgs.Empty);
+        }
+
+        /// <summary>
+        /// 设置外部包源（文件）
+        /// </summary>
+        public void SetExternalPackageSource(PackageSource source)
+        {
+            _externalPackageSource = source;
+            SelectedApp = null;
+            OnPropertyChanged(nameof(HasExternalPackageSource));
+            StartCommand.RaiseCanExecuteChanged();
+        }
+
+        /// <summary>
+        /// 重新生成证书
+        /// </summary>
+        private async Task RegenerateCertificateAsync()
+        {
+            IsBusy = true;
+            IsControlsEnabled = false;
+
+            try
             {
-                if (xmlReader.IsStartElement() && xmlReader.Name == "Identity")
-                {
-                    wsAppInfo.Name = xmlReader["Name"];
-                    wsAppInfo.Publisher = xmlReader["Publisher"];
-                    wsAppInfo.Version = xmlReader["Version"];
-                    wsAppInfo.ProcessorArchitecture = xmlReader["ProcessorArchitecture"];
-                    break;
-                }
+                await _certificateService.RegenerateRootCertificateAsync(
+                    new Progress<string>(msg => InfoText = msg));
+                UpdateCertificateStatus();
+                InfoText = "Certificate regenerated successfully.";
+                InfoBarSeverity = InfoBarSeverity.Success;
+                InfoBarIsOpen = true;
+            }
+            catch (Exception ex)
+            {
+                InfoText = $"Failed to regenerate certificate: {ex.Message}";
+                InfoBarSeverity = InfoBarSeverity.Error;
+                InfoBarIsOpen = true;
+            }
+            finally
+            {
+                IsBusy = false;
+                IsControlsEnabled = true;
             }
         }
 
-        private async Task RenameOutputFilesAsync()
+        /// <summary>
+        /// 删除叶证书缓存，下次签名重新创建
+        /// </summary>
+        private async Task DeleteCertificateAsync()
         {
-             if (_currentAppInfo == null) return;
-
-             try
-             {
-                // Offload to background thread if heavy I/O
-                await Task.Run(() => 
-                {
-                    var outputDir = new DirectoryInfo(_currentAppInfo.OutputPath);
-                    var files = outputDir.GetFiles();
-
-                    // Rename .appx file
-                    var appxFile = files.FirstOrDefault(f => f.Extension.Equals(".appx", StringComparison.OrdinalIgnoreCase));
-                    if (appxFile != null)
-                    {
-                        string newAppxName = GetAppxFileName(_currentAppInfo.Name, _currentAppInfo.Version);
-                        File.Move(appxFile.FullName, Path.Combine(outputDir.FullName, newAppxName));
-                    }
-
-                    // Rename certificate files
-                    RenameFile(files, ".pvk", "Sign Key");
-                    RenameFile(files, ".cer", "Certificate");
-                    RenameFile(files, ".pfx", "Certificate");
-                });
-             }
-             catch (Exception ex)
-             {
-                 InfoText = $"Error renaming files: {ex.Message}";
-             }
-        }
-
-        private string GetAppxFileName(string appName, string version)
-        {
-            appName = CleanAppName(appName);
-            var versionParts = version.Split('.');
-            var majorVersion = versionParts[0];
-            var minorVersion = versionParts.Length > 1 ? "." + versionParts[1] : "";
-
-            return $"{appName} v{majorVersion}{minorVersion}.appx";
-        }
-
-        private void RenameFile(FileInfo[] files, string extension, string baseName)
-        {
-            var matchingFiles = files.Where(f => f.Extension.Equals(extension, StringComparison.OrdinalIgnoreCase)).ToList();
-            for (int i = 0; i < matchingFiles.Count; i++)
+            var leafDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WSAppBak", "LeafCerts");
+            if (Directory.Exists(leafDir))
             {
-                string newName = i == 0
-                    ? $"{baseName}{extension}"
-                    : $"{baseName} {i + 1}{extension}";
-                File.Move(matchingFiles[i].FullName, Path.Combine(matchingFiles[i].DirectoryName, newName));
+                Directory.Delete(leafDir, true);
+                Directory.CreateDirectory(leafDir);
             }
+            InfoText = "Leaf certificate cache cleared. Next signing will create new.";
+            InfoBarSeverity = InfoBarSeverity.Informational;
+            InfoBarIsOpen = true;
+            await Task.CompletedTask;
         }
 
-
-        private string CleanAppName(string appName)
-        {
-            appName = Regex.Replace(appName, @"[^\w\s]", " ");
-            appName = Regex.Replace(appName, @"\s+", " ").Trim();
-            return appName;
-        }
-        
         private void OpenHelp()
         {
             RequestOpenHelp?.Invoke(this, EventArgs.Empty);
@@ -308,7 +338,9 @@ namespace WSAppBak.ViewModels
 
         public event EventHandler RequestOpenHelp;
         public event EventHandler RequestFolderPicker;
-        
+        public event EventHandler RequestOpenPackageFile;
+        public event EventHandler RequestOpenPackageFolder;
+
         protected void OnPropertyChanged([CallerMemberName] string propertyName = null)
         {
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));

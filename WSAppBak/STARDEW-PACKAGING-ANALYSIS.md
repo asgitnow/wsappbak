@@ -1,0 +1,326 @@
+# Stardew Valley (ConcernedApe.StardewValleyPC) 打包分析记录
+
+> 日期：2026-09-27 ~ 09-29
+> 输入：`D:\extracted`（Stardew Valley 1.6.60015.0 x64，GDK/PC-Gaming 商店包，3829 个文件，约 695 MB）
+> 工具：`WSTools\MakeAppx.exe` (10.0.19041.685) / `WSTools\SignTool.exe`
+> 方式：CLI 模式（`--cli --folder`）复现，事件日志 + 二进制校验定位
+
+---
+
+## 0. 结论速览
+
+| # | 现象 | 真实原因 | 状态 |
+|---|------|----------|------|
+| 1 | MakeAppx 打包失败 `0x80080204` | 清单里的 `uap:VisualElements/@ForegroundText` **不是合法的 uap 属性** | 已定位，删掉即可打包 |
+| 2 | 担心 appx 不可解析 | **担心不成立**，产物字节级完整、签名有效、可正常 unpack | 已排除 |
+| 3 | 安装后启动报"不支持的 16 位应用程序" | 真实错误码是 `216 ERROR_EXE_MACHINE_TYPE_MISMATCH`；**payload 根本没被替换**，装上去的还是商店原包，而那份 payload 受 Store `appLicensing` 门控 | 已定位，方案见 §4 |
+| 4 | GUI "一直在加载" | **不是** `x:Bind` 死绑定（A/B 已证伪）；是 2.5 分钟打包期间完全没有进度反馈 | 已证伪原假设 |
+
+---
+
+## 1. 打包失败：`ForegroundText` 不是合法的 uap 属性
+
+### 错误原文
+
+```
+MakeAppx : error: Error info: /*[local-name()="Package" ...]/*[local-name()="Applications" ...]
+           /*[local-name()="Application" ...]/*[local-name()="VisualElements" ...][1]/@ForegroundText
+  ?? DTD/??????? '{http://schemas.microsoft.com/appx/manifest/uap/windows10}VisualElements' ??? 'ForegroundText'?
+MakeAppx : error: Package creation failed.
+MakeAppx : error: 0x80080204 - The specified package format is not valid: The package manifest is not valid.
+```
+
+（`??` 是控制台代码页导致的中文丢失，原文是"架构 DTD/Schema 中未声明属性"。）
+
+### 关键：不是工具版本问题
+
+同一份清单用两个版本的 MakeAppx 打包，报**完全相同**的错误：
+
+```
+内置 WSTools\MakeAppx.exe  10.0.19041.685  ->  exit 1，同一 DTD 错误
+SDK makeappx.exe           10.0.26100.0    ->  exit 1，同一 DTD 错误
+```
+
+### 权威依据：官方 schema 里没有这个属性
+
+`Windows Kits\10\Include\10.0.26100.0\winrt\UapManifestSchema.xsd` 中 `uap:CT_VisualElements`
+（第 60 行起）只有这些属性：
+
+```xml
+<xs:attribute name="DisplayName"       type="t:ST_DisplayName"  use="required"/>
+<xs:attribute name="Description"       type="t:ST_Description"  use="required"/>
+<xs:attribute name="BackgroundColor"   type="t:ST_Color"        use="required"/>
+<xs:attribute name="Square150x150Logo" type="t:ST_ImageFile"    use="required"/>
+<xs:attribute name="Square44x44Logo"   type="t:ST_ImageFile"    use="required"/>
+<xs:attribute name="AppListEntry"      type="t:ST_AppListEntry" use="optional"/>
+```
+
+**没有 `ForegroundText`。**
+
+全盘扫描 `Windows Kits\10` 下所有 `*.xsd`，`ForegroundText` 只出现在 3 处，且**都属于 Windows 8 遗留的 `m:` 命名空间**，不是 `uap:`：
+
+- `AppxManifestSchema.xsd:283` — `m:CT_VisualElements`（Win8 清单）
+- `AppxManifestSchema2010_v2.xsd:287` — 同上
+- `AppxManifestTypes.xsd:1194` — `ST_ForegroundText` 类型定义
+
+### 这个属性是哪来的
+
+清单里这一行：
+
+```xml
+<uap:VisualElements DisplayName="Stardew Valley" Square150x150Logo="..." Square44x44Logo="..."
+                    Description="Stardew Valley" ForegroundText="light" BackgroundColor="#46BBF4">
+```
+
+对照 `D:\extracted\MicrosoftGame.Config`：
+
+```xml
+<ShellVisuals DefaultDisplayName="Stardew Valley" ... ForegroundText="light" BackgroundColor="#46BBF4" ... />
+```
+
+**`ForegroundText` 是 GDK `MicrosoftGame.Config` 的 `<ShellVisuals>` 属性，GDK 侧是合法的。**
+发行方的工具把它同时写进了 appx 清单，但 appx 的 `uap` schema 不认 —— 商店管线放行，MakeAppx 复核时拒绝。
+
+> 结论：这是"商店/GDK 清单带 MakeAppx 不接受的构造"这一类问题的典型样本。**重打包前必须清洗清单。**
+
+### 验证
+
+只删掉 ` ForegroundText="light"`（保留 `BackgroundColor`），MakeAppx 立刻 `exit 0`：
+
+```
+Packing 6 file(s) ... -> "Package creation succeeded."
+```
+
+随后完整管道跑通：
+
+```
+[CLI] 'extracted_test.appx' Created.
+[CLI] Package signed successfully.
+[CLI] SUCCESS: ...\extracted_test.appx      （492,247,474 字节，耗时 2m27s）
+```
+
+### 顺带排除的伪线索
+
+| 怀疑 | 实测结论 |
+|------|----------|
+| `appxmanifest.xml` 小写导致 MakeAppx 找不到清单 | **无关**。MakeAppx 大小写不敏感，实测 `Using "...\appxmanifest.xml" as the manifest` 正常识别 |
+| `-l` 开关（使用 AppxLayout.xml）导致问题 | **无关**。目录里只有 `layout_<guid>.xml` 而没有 `AppxLayout.xml`，`-l` 静默退化为全量枚举；3829 个文件全部正常入包 |
+| `CreateAppxPackageAsync` 的成功判定 `"succeeded"` 写错了 | **无关**。MakeAppx 成功时确实输出 `Package creation succeeded.`，判定有效 |
+| 大文件 `Content\XACT\Wave Bank.xwb`（460 MB）超限 | **无关**，未触发 Zip64，未报错 |
+
+---
+
+## 2. 产物"无法被解析"的担心：不成立
+
+对打出来的 492 MB appx 做了完整校验：
+
+| 检查 | 结果 |
+|------|------|
+| `makeappx unpack`（校验 ZIP 结构 + AppxBlockMap + 清单） | `exit 0`，解出 3832 个文件 |
+| 3829 个 payload 逐个 SHA-256 对比源目录 | **全部一致**（唯一差异是 §1 里我主动改的 `AppxManifest.xml`） |
+| `signtool verify /pa` | `Successfully verified`，exit 0，证书链 `WSAppBak Root CA` → 叶证书 |
+| OPC 部件 | `AppxManifest.xml` / `AppxBlockMap.xml`（3829 条）/ `[Content_Types].xml` / `AppxSignature.p7x` / `AppxMetadata\CodeIntegrity.cat` 全部存在 |
+| unpack 出来的 `Stardew Valley.exe` 直接运行 | **正常运行**，SDL 窗口 "Stardew Valley" 出现，25 秒后进程仍存活 |
+
+三个 exe 的 PE 头（源目录）：
+
+```
+createdump.exe        AMD64  PE32+  0x8664
+gamelaunchhelper.exe  AMD64  PE32+  0x8664
+Stardew Valley.exe    AMD64  PE32+  0x8664
+```
+
+**打包环节没有问题。**
+
+### 附：一个真实的"0 字节 appx"陷阱
+
+`PackageProcessingService.GetOutputFilePath()` 用的是：
+
+```csharp
+var appxFile = outputDir.GetFiles("*.appx").FirstOrDefault();
+```
+
+取输出目录里**任意**一个 `*.appx`，而不是刚生成的那个。MakeAppx 中途被终止（Ctrl-C / 进程被杀）会留下 0 字节或半截文件，此时它会被当成"成功产物"返回给上层 —— 这才是"出了 appx 但打不开"的一种真实成因。
+
+**建议**：改成校验本次运行的目标路径 + 检查文件大小 > 0，并在 MakeAppx 失败时删除半成品。
+
+---
+
+## 3. 安装后启动报"不支持的 16 位应用程序"
+
+### 这不是 16 位程序
+
+弹窗正文：
+
+> 由于与 64 位版本的 Windows 不兼容，此程序或功能
+> `C:\Program Files\WindowsApps\ConcernedApe.StardewValleyPC_1.6.60015.0_x64__0c8vynj4cqe4e\Stardew Valley.exe`
+> 无法启动或运行。
+
+直接对安装目录里的 exe 调 `CreateProcess`，拿到确切错误码：
+
+```
+System.InvalidOperationException
+"The specified executable is not a valid application for this OS platform."
+  -> Win32 216 = ERROR_EXE_MACHINE_TYPE_MISMATCH
+```
+
+这个码的**唯一含义是"映像无法映射"**，不是"文件真是 16 位"。文件本身是合法 AMD64/PE32+（见 §2）。
+
+### 真正的证据：payload 压根没被替换
+
+安装成功与否：`Get-AppxPackage` → `SignatureKind = Developer`、`Status = Ok`，部署层接受了我们自签的包。
+但文件时间戳暴露了问题：
+
+```
+appxmanifest.xml                  installed=2026/9/27 20:10:49   ← 本次安装写入
+AppxBlockMap.xml                  installed=2026/9/27 20:10:49   ← 本次安装写入
+AppxMetadata\CodeIntegrity.cat    installed=2026/9/27 20:10:49   ← 本次安装写入
+Stardew Valley.exe                installed=2025/10/10 19:57:39   ← 商店原包，未动
+gamelaunchhelper.exe              installed=2025/9/25 11:25:04   ← 商店原包，未动
+Stardew Valley.dll                installed=2025/10/10 19:57:40   ← 商店原包，未动
+```
+
+**只有 OPC 元数据是新的，payload 全部沿用了已装的商店包。**
+
+原因：我们没改 `Identity Name`，`PackageFullName` 与商店包完全相同：
+
+```
+ConcernedApe.StardewValleyPC_1.6.60015.0_x64__0c8vynj4cqe4e
+```
+
+部署服务因此把这次安装当作"对现有商店包的更新/对账"处理，复用了已存在的 payload，而不是全新落盘。
+
+### 旁证：只有游戏本体读不了
+
+```
+Stardew Valley.exe    -> Access denied（读不了）
+gamelaunchhelper.exe  -> 可读，SHA-256 与源一致
+Stardew Valley.dll    -> 可读，SHA-256 与源一致
+coreclr.dll           -> 可读
+```
+
+`AppModel-Runtime/Admin` 事件 201 确认入口点 `GameLaunchHelper.exe`（清单 `Executable`）**启动成功**，
+是它再去拉游戏本体时失败的 —— 与弹窗指向 `Stardew Valley.exe` 而非 launch helper 吻合。
+
+同时已排除：Defender 无拦截记录、Code Integrity 无阻断、系统无 `gameflt` 过滤驱动。
+
+### 那份 payload 为什么不可用
+
+清单声明了 `<rescap:Capability Name="appLicensing" />`，`MicrosoftGame.Config` 显示这是 GDK/PC-Gaming 发行：
+
+```xml
+<StoreId>9MWR1NC6VQ6L</StoreId>
+<TitleId>7bfd81c5</TitleId>
+<MSAAppId>000000004C7A3E7D</MSAAppId>
+<ExtendedAttribute Name="SandboxIds" Value="DNNMJM.0" />
+<ExtendedAttribute Name="Scid" Value="00000000-0000-0000-0000-00007bfd81c5" />
+```
+
+payload 受 **Store app-licensing 门控**。在我们自签（`SignatureKind=Developer`）的上下文里许可校验不成立，
+所以该文件对进程既不可读也不可映射。
+
+> 这与 `KNOWHOW.md` §12 记录的 `.msixvc`/gameflt 属于同一类问题：**受许可保护的内容不存在合法的文件级复制/运行路径。**
+
+### 建议方案（未实施，待验证）
+
+1. **改 `Identity Name`**，例如 `ConcernedApe.StardewValleyPC.Backup`，让 `PackageFullName` 必然不同，部署无法对账复用。
+   > 工具缺口：`ProcessingOptions` 只有 `CustomPublisher` / `CustomVersion`，**没有自定义包名的入口**。
+2. 安装前把商店那份 `Remove-AppxPackage` 卸干净。
+3. `rescap:appLicensing` 自签包满足不了。真要能跑需去掉该能力、按普通 full-trust 桌面应用重签，
+   但 `gamelaunchhelper` 是否接受非商店许可需实测。
+
+---
+
+## 4. GUI "一直在加载"：原假设被证伪
+
+### 曾经的假设（错的）
+
+`MainWindow.xaml.cs` 里 `InitializeComponent()` 在 `new MainViewModel()` 之前，
+而 `MainWindow.xaml` 全部用 `x:Bind`，且 `ViewModel` 是普通自动属性。
+查生成的 `MainWindow.g.cs` 确实看到：
+
+```csharp
+private bool TryGet_ViewModel_IsSplashVisible(out bool val) {
+    if (TryGet_ViewModel(out var obj) && obj != null) { val = obj.IsSplashVisible; return true; }
+    ... return false;                      // VM 为 null 时返回 false
+}
+private void Invoke_M_BoolToVis_2104150268(int phase) {
+    if (!TryGet_ViewModel_IsSplashVisible(out var p0)) { return; }   // 直接 return，Visibility 永不赋值
+}
+```
+
+据此推断"绑定全死、splash 永不消失"。
+
+### A/B 实测推翻
+
+用 UIAutomation 枚举窗口元素，两种构造顺序各跑一次：
+
+| 构造顺序 | 可见文本 |
+|---|---|
+| `InitializeComponent()` 先（原版） | `WinStore App Backup` / `Select App:` / `Certificate:` / **`Root CA: Valid until 2046-09-27`** / `Regenerate` / `Start` … **无 "Loading Apps..."** |
+| `ViewModel = new MainViewModel()` 先 | 同上，**无 "Loading Apps..."** |
+
+启动时间线（逐 200ms 轮询 UIA）：
+
+```
+t=0.52s  splash=True  certBound=False  elems=6
+t=1.85s  splash=False certBound=True   elems=25     <- 加载完成
+```
+
+两种顺序**都能正常加载**，`CertificateStatus` 也正确绑定上了。
+说明 `x:Bind` 在 VM 赋值后确实完成了重新求值并建立了 `INotifyPropertyChanged` 订阅。
+
+**代码已还原为原顺序，未保留任何"修复"。**
+
+### 真正的原因：打包期间零进度反馈
+
+- 枚举已安装应用实测仅 **1.48 秒**（20+ 个应用），不是瓶颈。
+- 真正慢的是 MakeAppx 打包 695 MB / 3829 个文件，**耗时 2m27s**。
+- `AppPackageService.RunProcessAsync` 用 `ReadToEndAsync()` **全量缓冲** stdout，
+  3829 行 `Processing "..."` 全部攒到最后一次性返回，中途不回调任何进度。
+- `CreateAppxPackageAsync` 只在开始和结束各报一次 `statusCallback`。
+- GUI 侧 `InfoText` 是单行文本 + `ProgressBar IsIndeterminate="True"`，无百分比。
+
+于是打包那 2 分半钟界面**完全静止**，唯一的动态元素是启动时的 `ProgressRing`。
+用户看到的"一直在加载"就是这个。
+
+**未实施**（用户本次选择先记录不改）：把 `RunProcessAsync` 改为逐行读取并回调进度，
+配合 `InfoText` 显示 `已打包 1200/3829`，或加 `ProgressBar` 百分比。
+
+---
+
+## 5. 复现命令
+
+```powershell
+# 1) CLI 复现打包失败
+$exe = "...\WSAppBak\bin\x64\Debug\net6.0-windows10.0.19041.0\win10-x64\WSAppBak.exe"
+& $exe --cli --folder D:\extracted --output C:\temp\out
+
+# 2) 隔离 ForegroundText（最小复现）
+makeappx.exe pack /d <含清单的目录> /p test.appx /l /o
+# -> 删掉 uap:VisualElements 上的 ForegroundText 后 exit 0
+
+# 3) 校验产物
+makeappx.exe unpack /p out.appx /d unpacked /nv
+signtool.exe verify /pa out.appx
+
+# 4) 定位安装后启动失败的错误码
+$p = "$inst\Stardew Valley.exe"
+try { Start-Process $p -WorkingDirectory $inst -PassThru }
+catch { $_.Exception.InnerException.NativeErrorCode }   # 216
+
+# 5) 看 payload 有没有被替换
+Get-ChildItem $inst -File | Select-Object Name, LastWriteTime
+```
+
+---
+
+## 6. 待办
+
+- [ ] `PackageProcessingService.GetOutputFilePath()` 改为按目标路径 + 大小校验，失败时清理半成品（§2）
+- [ ] `AppPackageService.RunProcessAsync` 改逐行读取，回调打包进度（§4）
+- [ ] 打包前自动清洗清单中的 GDK-only 属性（`ForegroundText` 等），或加 `--sanitize-manifest` 开关（§1）
+- [ ] `ProcessingOptions` 增加 `CustomPackageName`（§3 方案 1）
+- [ ] GUI 日志：`%TEMP%\WSAppBak_Crash.log` 里有旧构建的 `REGDB_E_CLASSNOTREG` 记录，
+      对应 WinUI bootstrap 失败的历史问题（消息串 `Fallback Crash Log` 在当前源码中已不存在），
+      建议加日志轮转避免误读
