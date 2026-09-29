@@ -1,8 +1,12 @@
 # WSAppBak 改进开发 Know-How
 
-> 案例分析见 [STARDEW-PACKAGING-ANALYSIS.md](STARDEW-PACKAGING-ANALYSIS.md)：
-> 商店/GDK 清单带 `ForegroundText` 导致 MakeAppx `0x80080204`、同 `PackageFullName` 安装导致
-> payload 不被替换、以及"GUI 一直加载"实为无进度反馈。
+> 完整实战复盘见 [WSAppBak-END-TO-END.md](WSAppBak-END-TO-END.md)：
+> 从一个打不出来的包，到可以正常游玩的游戏 —— 4 个独立的坑、3 处清单改动。
+>
+> 分技术细节见 [STARDEW-PACKAGING-ANALYSIS.md](STARDEW-PACKAGING-ANALYSIS.md)：
+> 商店/GDK 清单带 `ForegroundText` 导致 MakeAppx `0x80080204`；
+> 同 `PackageFullName` 安装导致部署复用旧的许可门控 payload；
+> GDK 许可启动器 `0x87E50039` 主动拒绝；"GUI 一直加载"实为无进度反馈。
 
 ## 有效方法论（经纠正）
 

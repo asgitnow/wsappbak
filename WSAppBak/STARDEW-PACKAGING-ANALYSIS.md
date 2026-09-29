@@ -1,20 +1,28 @@
 # Stardew Valley (ConcernedApe.StardewValleyPC) 打包分析记录
 
-> 日期：2026-09-27 ~ 09-29
+> 日期：2026-09-27 ~ 09-29（两轮）
 > 输入：`D:\extracted`（Stardew Valley 1.6.60015.0 x64，GDK/PC-Gaming 商店包，3829 个文件，约 695 MB）
 > 工具：`WSTools\MakeAppx.exe` (10.0.19041.685) / `WSTools\SignTool.exe`
 > 方式：CLI 模式（`--cli --folder`）复现，事件日志 + 二进制校验定位
+> 配套文章：[WSAppBak-END-TO-END.md](WSAppBak-END-TO-END.md)（从头到尾的完整复盘）
 
 ---
 
 ## 0. 结论速览
 
-| # | 现象 | 真实原因 | 状态 |
-|---|------|----------|------|
-| 1 | MakeAppx 打包失败 `0x80080204` | 清单里的 `uap:VisualElements/@ForegroundText` **不是合法的 uap 属性** | 已定位，删掉即可打包 |
-| 2 | 担心 appx 不可解析 | **担心不成立**，产物字节级完整、签名有效、可正常 unpack | 已排除 |
-| 3 | 安装后启动报"不支持的 16 位应用程序" | 真实错误码是 `216 ERROR_EXE_MACHINE_TYPE_MISMATCH`；**payload 根本没被替换**，装上去的还是商店原包，而那份 payload 受 Store `appLicensing` 门控 | 已定位，方案见 §4 |
-| 4 | GUI "一直在加载" | **不是** `x:Bind` 死绑定（A/B 已证伪）；是 2.5 分钟打包期间完全没有进度反馈 | 已证伪原假设 |
+**最终状态：已解决，重打包版本可正常从开始菜单启动并游玩。**
+
+| # | 现象 | 真实原因 | 处理 | 状态 |
+|---|------|----------|------|------|
+| 1 | MakeAppx 打包失败 `0x80080204` | 清单里的 `uap:VisualElements/@ForegroundText` **不是合法的 uap 属性**，它属于 GDK 的 `<ShellVisuals>` | 删除该属性 | ✅ 已解决 |
+| 2 | 担心 appx 不可解析 | **担心不成立**，产物字节级完整、签名有效、可正常 unpack | — | ✅ 已排除 |
+| 3 | 安装后启动报"不支持的 16 位应用程序" | 错误码 `216 ERROR_EXE_MACHINE_TYPE_MISMATCH`。**根因是 `Identity Name` 未改 → `PackageFullName` 撞车 → 部署对账复用旧 payload，我们的明文从未落盘** | 改 `Identity Name` | ✅ 已解决 |
+| 4 | 包激活后秒退 | 入口 `gamelaunchhelper.exe` 退出码 `0x87E50039`（Gaming Services 错误段），自签上下文无 Store 授权 | `Executable` 改指游戏本体 + 去掉 `rescap:appLicensing` | ✅ 已解决 |
+| 5 | GUI "一直在加载" | **不是** `x:Bind` 死绑定（A/B 已证伪）；是 2.5 分钟打包期间完全没有进度反馈 | 未实施（见待办） | ⚠️ 已定位 |
+| 6 | `.msixvc` 重新安装失败 | `MsixvcStagingSession::StagePackage` → `0x87E00010`，与 WSAppBak 无关 | 换 Xbox app 正常安装 | ✅ 已绕过 |
+
+**贯穿全程的一个关键认知**：商店包的游戏本体在磁盘上是**许可门控形态**，而 `D:\extracted` 那份是明文。
+详见 §5（已用正版安装对照验证，不再是推测）。
 
 ---
 
@@ -221,13 +229,38 @@ payload 受 **Store app-licensing 门控**。在我们自签（`SignatureKind=De
 
 > 这与 `KNOWHOW.md` §12 记录的 `.msixvc`/gameflt 属于同一类问题：**受许可保护的内容不存在合法的文件级复制/运行路径。**
 
-### 建议方案（未实施，待验证）
+### 解决方案（已实施并验证）
 
-1. **改 `Identity Name`**，例如 `ConcernedApe.StardewValleyPC.Backup`，让 `PackageFullName` 必然不同，部署无法对账复用。
-   > 工具缺口：`ProcessingOptions` 只有 `CustomPublisher` / `CustomVersion`，**没有自定义包名的入口**。
-2. 安装前把商店那份 `Remove-AppxPackage` 卸干净。
-3. `rescap:appLicensing` 自签包满足不了。真要能跑需去掉该能力、按普通 full-trust 桌面应用重签，
-   但 `gamelaunchhelper` 是否接受非商店许可需实测。
+**改 `Identity Name`** → `PackageFullName` 必然不同 → 部署无从对账 → 我们的明文 payload 真正落盘。
+
+```diff
+- <Identity Name="ConcernedApe.StardewValleyPC" Publisher="CN=D966EC41-..." Version="1.6.60015.0" .../>
++ <Identity Name="ConcernedApe.StardewValleyPC.Backup" Publisher="CN=D966EC41-..." Version="1.6.60015.0" .../>
+```
+
+> 注意：改 `Identity Name` 后 `PackageFullName` 里的 publisher 哈希段**不变**（`__0c8vynj4cqe4e`），
+> 因为它由 `Publisher` DN 派生。真正区分两个包的是 `Name` 段。
+
+`MicrosoftGame.Config` 里的 `<Identity Name>` 同步修改，避免 GDK launcher 身份不一致。
+
+**改完后的实测结果：**
+
+```
+ConcernedApe.StardewValleyPC.Backup_1.6.60015.0_x64__0c8vynj4cqe4e
+  SignatureKind = Developer
+  Status        = Ok
+  安装位置       = D:\WindowsApps\ConcernedApe.StardewValleyPC.Backup_...
+
+Stardew Valley.exe  ->  READABLE，SHA-256 与 D:\extracted 明文源完全一致
+createdump.exe      ->  READABLE（正版商店包里这个是被拒的）
+```
+
+**并且 `rescap:appLicensing` 保留着的情况下，部署层并没有去重新加密我们的明文。**
+这推翻了先前"保留许可声明可能导致 payload 被重新门控"的担忧 —— 门控的触发条件是
+**复用已存在的受控 payload**，而不是清单里写了什么。
+
+> 工具缺口：`ProcessingOptions` 只有 `CustomPublisher` / `CustomVersion`，**没有自定义包名的入口**。
+> 本次是手工改清单绕过的。这个坑值得做成开关。
 
 ---
 
@@ -289,7 +322,177 @@ t=1.85s  splash=False certBound=True   elems=25     <- 加载完成
 
 ---
 
-## 5. 复现命令
+## 5. 决定性验证：商店包的游戏本体确实是许可门控的
+
+§3 里"payload 受 Store app-licensing 门控"这个判断，第一轮只能靠推理。第二轮拿到了一次
+**全新、正版、能正常游玩的商店安装**，可以做对照实验，结论于是从推测变成了事实。
+
+在那个**正常运行**的 Store 包里逐个文件试读：
+
+```
+DENIED  : Stardew Valley.exe (158208)   createdump.exe (58208)
+READABLE: gamelaunchhelper.exe (100848), Stardew Valley.dll, Galaxy64.dll,
+          coreclr.dll, hostfxr.dll, appxmanifest.xml, MicrosoftGame.Config,
+          Square150x150Logo.png, StoreLogo.png, ...（其余全部可读）
+```
+
+两个被拒的恰好是 **.NET apphost**；原生 exe `gamelaunchhelper.exe` 反而可读。
+
+### 这一组对照说明了三件事
+
+1. **门控是按文件的，不是整包加密。** 如果是整包 XVD/MSIXVC 加密，所有文件都该读不了。
+2. **`gamelaunchhelper.exe` 必须保持明文可执行** —— 它正是去谈许可的那个组件，门控不能把它也关掉。
+   这解释了为什么之前 `.msixvc` 走 XVD 路径时是"整包读不了"，而这里是"只有游戏本体读不了"。
+3. **这与 WSAppBak 重打包毫无关系。** 正版安装本来就是这样。我们打的明文从未落盘（§3），
+   所以之前那个 `216` 的完整因果链是：
+
+   ```
+   Identity Name 未改
+     -> PackageFullName 撞车
+       -> 部署对账，复用旧的受控 payload（时间戳全是 2025 为证）
+         -> 游戏本体是许可门控形态，对自签上下文不可读/不可映射
+           -> CreateProcess 返回 216
+             -> Windows 弹"不支持的 16 位应用程序"
+   ```
+
+---
+
+## 6. 第四个坑：包能激活但入口秒退
+
+改完 `Identity Name` 后 payload 正常落盘、游戏本体直接跑也能起来，但走正常入口（AUMID 激活）时：
+
+```
+13:21:39  210  创建桌面 AppX 容器
+13:21:39  201  创建进程 17412
+13:21:39  211  进程加入容器
+13:21:39  217  销毁容器        <- 进程已经没了
+```
+
+直接跑入口程序拿到退出码：
+
+```
+gamelaunchhelper.exe -> exit code -2015035335
+                     -> 0x87E50039
+```
+
+`0x87E50039` 落在 **`0x87Exxxx` Gaming Services 错误段**，与 `.msixvc` 落盘失败时的 `0x87E00010`（§7）同段。
+`Application` 日志里**没有任何崩溃记录** —— 它不是崩了，是主动放弃。
+
+原因清楚：`gamelaunchhelper` 是 GDK 的许可启动器，自签上下文里拿不到 Store 授权。
+**而 payload 里的游戏本体是明文可读的，所以这个失败完全不影响游戏本体运行**
+—— 手动跑 exe 就能玩，这也解释了这个失败为什么可以绕过而不是必须修。
+
+### 处理：绕过 launcher
+
+```diff
+- <Application Id="Game" Executable="GameLaunchHelper.exe" EntryPoint="Windows.FullTrustApplication">
++ <Application Id="Game" Executable="Stardew Valley.exe"      EntryPoint="Windows.FullTrustApplication">
+
+- <rescap:Capability Name="appLicensing" />
+```
+
+去掉 `appLicensing` 是因为 launcher 已经不在了，这个能力没人用。`Publisher` 保持不变，
+所以叶证书 subject 仍与清单一致（否则 SignTool 会拒）。
+
+### 结果
+
+```
+ConcernedApe.StardewValleyPC.Backup_1.6.60015.0_x64__0c8vynj4cqe4e
+  SignatureKind = Developer   Status = Ok   装在 D:\WindowsApps
+
+AUMID 激活 -> 210 创建容器 / 201 创建进程 / 211 加入容器
+            （没有 217 销毁容器）
+pid -> Stardew Valley.exe   窗口 'Stardew Valley'  class=SDL_app
+```
+
+**开始菜单可正常启动，可游玩。**
+
+### 代价（明确记录）
+
+绕过 launcher 意味着 `galaxy64.dll`（Galaxy SDK）拿不到 `MicrosoftGame.Config` 的初始化，
+`DesktopRegistration` 里的 `ModFolder` 注册和 `KnownDependency VC14` 也不再走。
+**单机游玩不受影响**（已实测），成就/联机等 Store 功能不会有。
+需要联机时装回 v1（`Executable` 指回 `GameLaunchHelper.exe`）手动跑 exe 即可。
+
+---
+
+## 7. 支线：`.msixvc` 重新安装失败 `0x87E00010`
+
+与 WSAppBak 无关，是 `.msixvc` 落盘路径自己的问题。
+
+```
+Microsoft-Windows-AppXDeploymentServer/Operational
+12:05:37 / 12:06:09 / 12:08:17   三次尝试，错误码完全相同
+  MsixvcStagingSession::StagePackage 失败，出现错误 0x87E00010
+  对外表现为 0x80073CF9（包无法暂存）
+```
+
+每次约 6 秒，建完目标目录后失败并回滚（事件 472/498 → 移入 `Deleted`），回滚干净、无残留。
+
+### 逐条排除
+
+| 怀疑 | 结论 |
+|---|---|
+| 磁盘空间 | D: 剩 23 GB，包才 694 MB |
+| D: 目标卷有问题 | 排除。`D:\WindowsApps` 已成功暂存 5 个 MSIXVC 游戏（Hades II / BlazBlue / Ball X Pit / ProjectElvis / Patagonia） |
+| 换到 `D:\gamenew` 有关 | 无关。包的目标是 `D:\WindowsApps`，与 `D:\gamenew` 是两回事；换目录之前 D: 就已正常暂存 |
+| GamingServices 挂了 | 排除。服务全 Running，`Microsoft.GamingServices 38.117.18001.0` / `Microsoft.GamingApp 2609.1001.16.0` 均 `Status=Ok`；当天 11:12 INSIDE 刚装成功 |
+| 日志里的 VCLibs 依赖告警 | **红鲱鱼**，见下 |
+| 下载被截断 | 看起来完整（`msft-xvd` + 版本 0x41 在 0x200，大小正好 512 对齐 = 1421728×512）。无 XVD 解析器，只能说"看起来对" |
+
+**VCLibs 告警为什么是红鲱鱼：**
+
+```
+包 Microsoft.VCLibs.140.00.UWPDesktop_14.0.30704.0_x64 不满足依赖项
+原因：The package's version is lower than the required MinVersion.
+```
+
+但实际注册的 x64 版本是 **14.0.33728.0**，正好等于清单要求的 MinVersion。日志里那个 `14.0.30704.0`
+是 `C:\Program Files\WindowsApps` 里一份 **2025/6/16 的陈旧残留、已不再注册**。
+而且 Hades II / Ball X Pit / BlazBlue 要求的是**一模一样的 `>= 14.0.33728.0`**，都装成功了。
+该事件是"信息"级别，staging 又往下跑了 6 秒。**不是原因。**
+
+`0x87E00010` 的确切含义未能确定（未出现在任何可读日志中）。
+Store 日志里的 license manager 报错（`0x800703f0` / `0x80070490` / `0x803f800a`）是**背景噪音** ——
+全天反复出现，Xbox app 正常工作时也有。
+
+**最终绕过方式：改用 Xbox app 正常安装，一次成功。**
+
+---
+
+## 8. 产物与路径清单
+
+| 用途 | 路径 |
+|---|---|
+| v1 appx（入口 = `GameLaunchHelper.exe`，保留 `appLicensing`） | `D:\wsappbak_repack\extracted_test.appx`  492,247,509 B |
+| v2 appx（入口 = 游戏本体，无 `appLicensing`）**← 最终采用** | `D:\wsappbak_repack2\extracted_test.appx`  492,247,490 B |
+| 安装位置（D:） | `D:\WindowsApps\ConcernedApe.StardewValleyPC.Backup_1.6.60015.0_x64__0c8vynj4cqe4e` |
+| AUMID | `ConcernedApe.StardewValleyPC.Backup_0c8vynj4cqe4e!Game` |
+| Xbox 正版包（全程未改动） | `D:\WindowsApps\ConcernedApe.StardewValleyPC_1.6.60015.0_x64__0c8vynj4cqe4e` |
+| 明文源目录 | `D:\extracted\` |
+| 清单工作副本（三处改动都在这） | `D:\extracted_test\appxmanifest.xml` |
+| GDK 配置（Identity 同步改） | `D:\extracted_test\MicrosoftGame.Config` |
+
+**清单相对原始版本共三处改动：**
+
+```diff
+  <!-- 1) 去掉 GDK-only 属性，否则 MakeAppx 0x80080204 -->
+- <uap:VisualElements ... ForegroundText="light" BackgroundColor="#46BBF4">
++ <uap:VisualElements ... BackgroundColor="#46BBF4">
+
+  <!-- 2) 改身份，否则部署对账复用旧的受控 payload -->
+- <Identity Name="ConcernedApe.StardewValleyPC" Publisher="CN=D966EC41-..." .../>
++ <Identity Name="ConcernedApe.StardewValleyPC.Backup" Publisher="CN=D966EC41-..." .../>
+
+  <!-- 3) 绕过 GDK 许可启动器 -->
+- <Application Id="Game" Executable="GameLaunchHelper.exe" EntryPoint="Windows.FullTrustApplication">
++ <Application Id="Game" Executable="Stardew Valley.exe" EntryPoint="Windows.FullTrustApplication">
+- <rescap:Capability Name="appLicensing" />
+```
+
+---
+
+## 9. 复现命令
 
 ```powershell
 # 1) CLI 复现打包失败
@@ -311,16 +514,59 @@ catch { $_.Exception.InnerException.NativeErrorCode }   # 216
 
 # 5) 看 payload 有没有被替换
 Get-ChildItem $inst -File | Select-Object Name, LastWriteTime
+
+# 6) 证明门控是按文件的（逐个试读）
+foreach ($f in 'Stardew Valley.exe','createdump.exe','gamelaunchhelper.exe','Stardew Valley.dll') {
+  try { $s=[IO.File]::OpenRead("$inst\$f"); $s.Close(); "$f READABLE" }
+  catch { "$f DENIED" }
+}
+
+# 7) 入口秒退的真实退出码
+$gl = Start-Process "$inst\gamelaunchhelper.exe" -WorkingDirectory $inst -PassThru
+$gl.WaitForExit(20000)
+'{0:X8}' -f ([uint64]4294967296 + $gl.ExitCode)     # 0x87E50039
 ```
+
+**三处清单改动的最小 diff**（相对 `D:\extracted\appxmanifest.xml`）见 §8。
+**整个流程的完整复盘**见 [WSAppBak-END-TO-END.md](WSAppBak-END-TO-END.md)。
 
 ---
 
-## 6. 待办
+## 10. 待办
 
-- [ ] `PackageProcessingService.GetOutputFilePath()` 改为按目标路径 + 大小校验，失败时清理半成品（§2）
-- [ ] `AppPackageService.RunProcessAsync` 改逐行读取，回调打包进度（§4）
-- [ ] 打包前自动清洗清单中的 GDK-only 属性（`ForegroundText` 等），或加 `--sanitize-manifest` 开关（§1）
-- [ ] `ProcessingOptions` 增加 `CustomPackageName`（§3 方案 1）
+按优先级排列。前两条是这次实战暴露出来的**真实功能缺口**。
+
+- [ ] **`ProcessingOptions` 增加 `CustomPackageName`** —— 最高优先级。本次手工改清单才绕过
+      身份撞车（§3），而这个坑非常隐蔽：安装报 `Status=Ok`、无任何错误，只是 payload 没被替换，
+      要靠时间戳对比才发现。工具应该提供开关。
+- [ ] **安装前置检查**：若目标 `PackageFullName` 已存在且 `SignatureKind` 为 `Store`，
+      提示"会复用现有受控 payload，建议先卸载或改包名"，避免用户重蹈覆辙（§3）。
+- [ ] 打包前自动清洗清单中的 GDK-only 属性（`ForegroundText` 等），或加 `--sanitize-manifest` 开关（§1）。
+- [ ] 入口点可配置：允许把 `Executable` 从 `GameLaunchHelper.exe` 改为游戏本体，
+      以支持"绕过许可启动器"这类场景（§6）。
+- [ ] `PackageProcessingService.GetOutputFilePath()` 改为按目标路径 + 大小校验，失败时清理半成品（§2）。
+- [ ] `AppPackageService.RunProcessAsync` 改逐行读取，回调打包进度（§4）。
 - [ ] GUI 日志：`%TEMP%\WSAppBak_Crash.log` 里有旧构建的 `REGDB_E_CLASSNOTREG` 记录，
       对应 WinUI bootstrap 失败的历史问题（消息串 `Fallback Crash Log` 在当前源码中已不存在），
-      建议加日志轮转避免误读
+      建议加日志轮转避免误读。
+- [ ] `.msixvc` 落盘失败 `0x87E00010` 的确切含义仍未确定（§7），
+      需要管理员权限的 Xbox/Gaming Services 侧诊断。
+
+---
+
+## 11. 方法论沉淀
+
+这次排查里有几条可复用的经验：
+
+1. **时间戳是最快的照妖镜。** 安装报 `Status=Ok`、日志无错误，但 payload 时间戳比 OPC 元数据旧一年 ——
+   一次 `Get-ChildItem | Select Name, LastWriteTime` 就锁定了"payload 没被替换"。
+2. **能拿到一个"正常工作的对照组"，价值超过任何推理。** 第一轮只能推理"per-file 门控"；
+   第二轮在正版安装上逐文件试读，5 行输出就把推测变成了事实。
+3. **区分"崩了"和"主动拒绝"。** `gamelaunchhelper` 退出时 `Application` 日志一片干净 ——
+   这说明是 `0x87E50039` 主动退出，不是崩溃，方向应该是"为什么它拒绝"而不是"它为什么崩"。
+4. **错误码段能定位子系统。** `0x87Exxxx` 是 Gaming Services 段。`0x87E00010`（落盘）和
+   `0x87E50039`（启动器）同段，一眼就能看出是同一套许可体系在两个不同环节拦人。
+5. **红鲱鱼要证伪而不是解释。** 日志里那条 VCLibs 依赖告警看着很可疑，但同版本要求的其他
+   5 个游戏都装成功了 —— 对照一下就知道它不是原因。
+6. **A/B 实测推翻自己的假设。** 第四节的 `x:Bind` 死绑定假设，代码分析看着无懈可击，
+   UIAutomation 跑两种构造顺序一对比就推翻了。**代码已还原，没留下假修复。**
