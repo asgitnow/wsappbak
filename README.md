@@ -54,6 +54,20 @@ WSAppBak.exe --cli --folder "C:\path\manifest-folder" --output "C:\out"
 ### 7. Bundle 架构感知
 对 `.msixbundle`/`.appxbundle`，自动检测本机 CPU 架构（`RuntimeInformation.ProcessArchitecture` → x64/arm64/x86）并提取匹配的内层 msix。
 
+## 📖 文档
+
+| 文档 | 用途 |
+|---|---|
+| [`WSAppBak/XBOX-REPACK-PLAYBOOK.md`](WSAppBak/XBOX-REPACK-PLAYBOOK.md) | **重打包 Xbox / 商店游戏的操作手册**：分类判断能不能做、清单体检、明文提取、安装验证、错误码速查、不可行边界 |
+| [`WSAppBak/WSAppBak-END-TO-END.md`](WSAppBak/WSAppBak-END-TO-END.md) | 完整复盘：GDK/MSIXVC 提取原理（`Invoke-CommandInDesktopPackage`）+ Stardew 重打包的 8 个坑 |
+| [`WSAppBak/STARDEW-PACKAGING-ANALYSIS.md`](WSAppBak/STARDEW-PACKAGING-ANALYSIS.md) | 单案例技术记录：错误码原文、schema 依据、时间戳证据 |
+| [`WSAppBak/KNOWHOW.md`](WSAppBak/KNOWHOW.md) | 方法论沉淀与踩坑记录 |
+
+> ⚠️ **重打包商店游戏时最容易踩的坑**：清单里的 `Identity Name` 不改，
+> `PackageFullName` 就和已装包撞车，部署会复用旧的（可能是许可门控的）payload，
+> **安装报成功、日志零错误，但启动报"不支持的 16 位应用程序"**。
+> 详见手册 §5.3。
+
 ## 构建
 
 ```powershell

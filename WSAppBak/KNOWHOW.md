@@ -1,12 +1,13 @@
 # WSAppBak 改进开发 Know-How
 
-> 完整实战复盘见 [WSAppBak-END-TO-END.md](WSAppBak-END-TO-END.md)：
-> 从一个打不出来的包，到可以正常游玩的游戏 —— 4 个独立的坑、3 处清单改动。
+> **要重打包一个 Xbox / 商店游戏，从这里开始：**
+> [XBOX-REPACK-PLAYBOOK.md](XBOX-REPACK-PLAYBOOK.md) —— 操作手册（分类判断、清单体检、
+> 提取明文、安装验证、错误码速查表、不可行边界）。
 >
-> 分技术细节见 [STARDEW-PACKAGING-ANALYSIS.md](STARDEW-PACKAGING-ANALYSIS.md)：
-> 商店/GDK 清单带 `ForegroundText` 导致 MakeAppx `0x80080204`；
-> 同 `PackageFullName` 安装导致部署复用旧的许可门控 payload；
-> GDK 许可启动器 `0x87E50039` 主动拒绝；"GUI 一直加载"实为无进度反馈。
+> 原理与完整复盘见 [WSAppBak-END-TO-END.md](WSAppBak-END-TO-END.md)：
+> GDK/MSIXVC 提取原理（`Invoke-CommandInDesktopPackage`）+ 8 个坑的完整经过。
+>
+> 单个案例的技术记录见 [STARDEW-PACKAGING-ANALYSIS.md](STARDEW-PACKAGING-ANALYSIS.md)。
 
 ## 有效方法论（经纠正）
 
