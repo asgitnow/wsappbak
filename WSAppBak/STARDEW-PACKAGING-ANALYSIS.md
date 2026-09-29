@@ -324,6 +324,23 @@ t=1.85s  splash=False certBound=True   elems=25     <- 加载完成
 
 ## 5. 决定性验证：商店包的游戏本体确实是许可门控的
 
+> ⚠️ **本节的发现并非首次。** 2026-09-27 已经在
+> `D:\wsapp\gamepoc\docs\gdk-exe-extraction-analysis.md`（**在本仓库之外**，
+> 是 MCLauncher / MSIXVC 提取原理分析的产物，见
+> [WSAppBak-END-TO-END.md](WSAppBak-END-TO-END.md) 第二节）里记录过。
+> 当时在 `D:\game\Stardew Valley\Content` 上测得：
+>
+> | 文件 | 大小 | 可读 |
+> |---|---|---|
+> | `Stardew Valley.exe` | 158,208 | ✗ |
+> | `createdump.exe` | 58,208 | ✗ |
+> | `Stardew Valley.dll` | 6,614,528 | ✓ |
+> | `gamelaunchhelper.exe` | 100,728 | ✓ |
+>
+> **和本节下面第二次测出的结果完全一致。** 也就是说第一轮"per-file 门控"这个推理，
+> 当时已经有实测支撑了；本轮在**新装的正版包**上复测，只是把它从"针对某个目录"提升为
+> "该游戏的通用行为"。
+
 §3 里"payload 受 Store app-licensing 门控"这个判断，第一轮只能靠推理。第二轮拿到了一次
 **全新、正版、能正常游玩的商店安装**，可以做对照实验，结论于是从推测变成了事实。
 
@@ -342,7 +359,7 @@ READABLE: gamelaunchhelper.exe (100848), Stardew Valley.dll, Galaxy64.dll,
 
 1. **门控是按文件的，不是整包加密。** 如果是整包 XVD/MSIXVC 加密，所有文件都该读不了。
 2. **`gamelaunchhelper.exe` 必须保持明文可执行** —— 它正是去谈许可的那个组件，门控不能把它也关掉。
-   这解释了为什么之前 `.msixvc` 走 XVD 路径时是"整包读不了"，而这里是"只有游戏本体读不了"。
+   这解释了为什么 `.msixvc` 走 XVD 路径时是"整包读不了"，而这里是"只有游戏本体读不了"。
 3. **这与 WSAppBak 重打包毫无关系。** 正版安装本来就是这样。我们打的明文从未落盘（§3），
    所以之前那个 `216` 的完整因果链是：
 
@@ -354,6 +371,21 @@ READABLE: gamelaunchhelper.exe (100848), Stardew Valley.dll, Galaxy64.dll,
            -> CreateProcess 返回 216
              -> Windows 弹"不支持的 16 位应用程序"
    ```
+
+### 顺带确认了输入来源
+
+`D:\extracted\Stardew Valley.exe` 的 SHA-256 是：
+
+```
+2b8bc39e9bf6a015a8dafa61789a6a99498b1e3090d1825b8f476b38825bd7f1
+```
+
+与 `gdk-exe-extraction-analysis.md` §F 记录的、从包身份进程
+（`Invoke-CommandInDesktopPackage` → `CopyFileW`）提取出来的明文**完全一致**。
+头部熵 6.262（密文会 > 7.9）。
+
+**所以 `D:\extracted` 是门控目录的明文化产物，而不是安装目录的直接拷贝。**
+这一点是 §3 成立的前提：我们打的输入本来就是明文。
 
 ---
 
