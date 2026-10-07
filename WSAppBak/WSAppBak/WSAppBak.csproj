@@ -5,6 +5,7 @@
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>WSAppBak</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <Platforms>x86;x64;ARM64</Platforms>
     <RuntimeIdentifiers>win10-x86;win10-x64;win10-arm64</RuntimeIdentifiers>
     <UseWinUI>true</UseWinUI>
@@ -149,5 +150,24 @@
     </ItemGroup>
     <Copy SourceFiles="@(_PackageImages)" DestinationFolder="$(OutDir)\Images" SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(_PackageRootImages)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!--
+    Publish() drops the artifacts the XAML and MRT targets write straight into
+    the build output: the compiled markup (*.xbf) and the resource index
+    (WSAppBak.pri) never become @(ResolvedFileToPublish), so a published app is
+    missing them. Without WSAppBak.pri and the .xbf files the published app
+    cannot load its XAML and dies during startup with 0xC000027B (stowed
+    exception), which is what made the portable ZIP unlaunchable.
+    Mirror those artifacts into the publish directory explicitly.
+  -->
+  <Target Name="PublishXamlAndPriArtifacts" AfterTargets="Publish">
+    <ItemGroup>
+      <_XamlPublishArtifact Include="$(OutDir)**\*.xbf" />
+      <_XamlPublishArtifact Include="$(OutDir)**\*.pri" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_XamlPublishArtifact)"
+          DestinationFiles="@(_XamlPublishArtifact->'$(PublishDir)%(RecursiveDir)%(Filename)%(Extension)')"
+          SkipUnchangedFiles="true" />
   </Target>
 </Project>
