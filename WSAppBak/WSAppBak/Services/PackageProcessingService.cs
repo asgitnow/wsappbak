@@ -67,7 +67,15 @@ namespace WSAppBak.Services
                 {
                     progress?.Report("Signing package...");
                     var leafCertPath = await _certificateService.GetLeafCertificateAsync(appInfo.Name, appInfo.Publisher, progress);
-                    await _appPackageService.SignAppAsync(appInfo, leafCertPath, msg => progress?.Report(msg));
+                    var signingCertPath = _certificateService.MaterializeSigningCertificate(leafCertPath);
+                    try
+                    {
+                        await _appPackageService.SignAppAsync(appInfo, signingCertPath, msg => progress?.Report(msg));
+                    }
+                    finally
+                    {
+                        _certificateService.CleanupSigningCertificate(signingCertPath);
+                    }
                 }
 
                 var outputFilePath = GetOutputFilePath(appInfo);

@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Principal;
@@ -27,6 +29,10 @@ namespace WSAppBak.Services
         private const int LeafCertValidityYears = 10;
         private const int KeySize = 2048;
         private const string CertPassword = "";
+        private const string RootEntropyText = "WSAppBak.RootCA.v1";
+        private const string LeafEntropyText = "WSAppBak.LeafCert.v1";
+        private static readonly byte[] RootEntropy = System.Text.Encoding.UTF8.GetBytes(RootEntropyText);
+        private static readonly byte[] LeafEntropy = System.Text.Encoding.UTF8.GetBytes(LeafEntropyText);
 
         /// <summary>
         /// 根 CA 是否已安装到 LocalMachine\Root。
@@ -49,6 +55,87 @@ namespace WSAppBak.Services
             Directory.CreateDirectory(_baseDir);
             Directory.CreateDirectory(_leafCertDir);
         }
+
+        /// <summary>
+        /// 以 DPAPI（CurrentUser）保护根 CA PFX。旧版明文 PFX 会在首次读取时自动迁移。
+        /// </summary>
+        private X509Certificate2 LoadRootCertificate()
+        {
+            return new X509Certificate2(ReadProtectedPfx(_rootCaPath, RootEntropy), CertPassword);
+        }
+
+        /// <summary>
+        /// 读取 DPAPI 保护的 PFX；遇到旧版明文 PFX 时先加密写回再返回。
+        /// 解密失败直接抛出，绝不当作明文覆盖，否则会丢失私钥。
+        /// </summary>
+        private static byte[] ReadProtectedPfx(string path, byte[] entropy)
+        {
+            var raw = File.ReadAllBytes(path);
+            if (raw.Length > 0 && raw[0] == 0x30)
+            {
+                File.WriteAllBytes(path, DpapiProtect(raw, entropy));
+                return raw;
+            }
+            return DpapiUnprotect(raw, entropy);
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DataBlob
+        {
+            public int cbData;
+            public IntPtr pbData;
+        }
+
+        private const int CryptProtectUiForbidden = 0x1;
+
+        [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CryptProtectData(
+            ref DataBlob pDataIn, string szDataDescr, ref DataBlob pOptionalEntropy,
+            IntPtr pvReserved, IntPtr pPromptStruct, int dwFlags, out DataBlob pDataOut);
+
+        [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CryptUnprotectData(
+            ref DataBlob pDataIn, IntPtr ppszDataDescr, ref DataBlob pOptionalEntropy,
+            IntPtr pvReserved, IntPtr pPromptStruct, int dwFlags, out DataBlob pDataOut);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr hMem);
+
+        private static byte[] DpapiProtected(bool protect, byte[] data, byte[] entropyBytes)
+        {
+            var input = new DataBlob { cbData = data.Length, pbData = Marshal.AllocHGlobal(data.Length) };
+            var entropy = new DataBlob { cbData = entropyBytes.Length, pbData = Marshal.AllocHGlobal(entropyBytes.Length) };
+            Marshal.Copy(data, 0, input.pbData, data.Length);
+            Marshal.Copy(entropyBytes, 0, entropy.pbData, entropyBytes.Length);
+            try
+            {
+                DataBlob output;
+                var ok = protect
+                    ? CryptProtectData(ref input, "WSAppBak", ref entropy, IntPtr.Zero, IntPtr.Zero, CryptProtectUiForbidden, out output)
+                    : CryptUnprotectData(ref input, IntPtr.Zero, ref entropy, IntPtr.Zero, IntPtr.Zero, CryptProtectUiForbidden, out output);
+                if (!ok)
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                try
+                {
+                    var result = new byte[output.cbData];
+                    Marshal.Copy(output.pbData, result, 0, output.cbData);
+                    return result;
+                }
+                finally
+                {
+                    LocalFree(output.pbData);
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(input.pbData);
+                Marshal.FreeHGlobal(entropy.pbData);
+            }
+        }
+
+        private static byte[] DpapiProtect(byte[] data, byte[] entropy) => DpapiProtected(true, data, entropy);
+
+        private static byte[] DpapiUnprotect(byte[] data, byte[] entropy) => DpapiProtected(false, data, entropy);
 
         public async Task InitializeAsync(IProgress<string> progress = null)
         {
@@ -73,12 +160,54 @@ namespace WSAppBak.Services
 
             if (File.Exists(leafPath))
             {
-                progress?.Report($"Using existing leaf certificate: {certName}");
-                return leafPath;
+                try
+                {
+                    using var cached = new X509Certificate2(ReadProtectedPfx(leafPath, LeafEntropy), CertPassword);
+                    using var root = LoadRootCertificate();
+                    var subjectOk = string.IsNullOrEmpty(publisherSubject) ||
+                        string.Equals(cached.Subject, publisherSubject, StringComparison.OrdinalIgnoreCase);
+                    var issuerOk = string.Equals(cached.Issuer, root.Subject, StringComparison.OrdinalIgnoreCase);
+                    var validityOk = cached.NotBefore <= DateTime.Now && cached.NotAfter > DateTime.Now;
+
+                    if (subjectOk && issuerOk && validityOk)
+                    {
+                        progress?.Report($"Using existing leaf certificate: {certName}");
+                        return leafPath;
+                    }
+                }
+                catch { /* 损坏或无法读取的缓存视为失效 */ }
+
+                try { File.Delete(leafPath); } catch { }
             }
 
             progress?.Report($"Creating new leaf certificate for: {certName}");
             return await CreateLeafCertificateAsync(certName, publisherSubject);
+        }
+
+        /// <summary>
+        /// SignTool 只能读取普通 PFX 文件，因此签名前把 DPAPI 保护的叶证书解密到临时文件。
+        /// 调用方必须在签名结束后调用 <see cref="CleanupSigningCertificate"/>。
+        /// </summary>
+        public string MaterializeSigningCertificate(string leafPath)
+        {
+            var pfx = ReadProtectedPfx(leafPath, LeafEntropy);
+            var tempPath = Path.Combine(Path.GetTempPath(), $"WSAppBak_Sign_{Guid.NewGuid():N}.pfx");
+            File.WriteAllBytes(tempPath, pfx);
+            return tempPath;
+        }
+
+        public void CleanupSigningCertificate(string tempPath)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(tempPath) && File.Exists(tempPath))
+                {
+                    var zeros = new byte[new FileInfo(tempPath).Length];
+                    File.WriteAllBytes(tempPath, zeros);
+                    File.Delete(tempPath);
+                }
+            }
+            catch { }
         }
 
         /// <summary>
@@ -181,11 +310,13 @@ namespace WSAppBak.Services
                 DateTimeOffset.Now.AddYears(RootCaValidityYears));
 
             await ExportPfxAsync(certificate, rsa, _rootCaPath);
+            var raw = File.ReadAllBytes(_rootCaPath);
+            File.WriteAllBytes(_rootCaPath, DpapiProtect(raw, RootEntropy));
         }
 
         private async Task<string> CreateLeafCertificateAsync(string certName, string publisherSubject = null)
         {
-            using var rootCert = new X509Certificate2(_rootCaPath, CertPassword);
+            using var rootCert = LoadRootCertificate();
 
             using var rsa = RSA.Create(KeySize);
             // 证书主题名必须与清单的 Publisher 匹配（原版 MakeCert.exe -n "{Publisher}"）
@@ -212,20 +343,27 @@ namespace WSAppBak.Services
             request.CertificateExtensions.Add(
                 new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
 
+            // 同一 CA 下签发的证书序列号必须唯一，不能用固定值。
+            var serialNumber = new byte[16];
+            RandomNumberGenerator.Fill(serialNumber);
+            serialNumber[0] &= 0x7F;
+            if (serialNumber[0] == 0) serialNumber[0] = 1;
+
             using var certificate = request.Create(
                 rootCert,
                 DateTimeOffset.Now.AddDays(-1),
                 DateTimeOffset.Now.AddYears(LeafCertValidityYears),
-                new byte[] { 1, 2, 3, 4 });
+                serialNumber);
 
             var leafPath = Path.Combine(_leafCertDir, $"{certName}.pfx");
             await ExportPfxAsync(certificate, rsa, leafPath);
+            File.WriteAllBytes(leafPath, DpapiProtect(File.ReadAllBytes(leafPath), LeafEntropy));
             return leafPath;
         }
 
         private async Task EnsureRootCertificateInstalledAsync(IProgress<string> progress = null)
         {
-            using var rootCert = new X509Certificate2(_rootCaPath, CertPassword);
+            using var rootCert = LoadRootCertificate();
 
             // 只安装到 LocalMachine\Root：
             // AppXSvc 以 LocalSystem 运行，CurrentUser\Root 对它不可见，
@@ -282,7 +420,7 @@ namespace WSAppBak.Services
         {
             try
             {
-                using var rootCert = new X509Certificate2(_rootCaPath, CertPassword);
+                using var rootCert = LoadRootCertificate();
                 using var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
                 store.Open(OpenFlags.ReadOnly);
                 return store.Certificates.Find(
@@ -311,18 +449,33 @@ namespace WSAppBak.Services
         /// </summary>
         public Process RequestMachineTrustInstall()
         {
-            var command =
-                $"$c = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2('{_rootCaPath}', ''); " +
-                "$s = New-Object System.Security.Cryptography.X509Certificates.X509Store('Root','LocalMachine'); " +
-                "$s.Open('ReadWrite'); $s.Add($c); $s.Close();";
+            // 根 CA PFX 已由 DPAPI 保护，提权后的进程无法解密，
+            // 因此先把公钥证书导出成临时 .cer，再交给管理员进程导入。
+            var tempCer = Path.Combine(Path.GetTempPath(), $"WSAppBak_RootCA_{Guid.NewGuid():N}.cer");
+            using (var root = LoadRootCertificate())
+                File.WriteAllBytes(tempCer, root.Export(X509ContentType.Cert));
 
-            var psi = new ProcessStartInfo("powershell.exe",
-                $"-NoProfile -ExecutionPolicy Bypass -Command \"{command}\"")
+            try
             {
-                UseShellExecute = true,
-                Verb = "runas"
-            };
-            return Process.Start(psi);
+                var command =
+                    $"$c = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2('{tempCer}'); " +
+                    "$s = New-Object System.Security.Cryptography.X509Certificates.X509Store('Root','LocalMachine'); " +
+                    "$s.Open('ReadWrite'); $s.Add($c); $s.Close(); " +
+                    $"Remove-Item -LiteralPath '{tempCer}' -Force";
+
+                var psi = new ProcessStartInfo("powershell.exe",
+                    $"-NoProfile -ExecutionPolicy Bypass -Command \"{command}\"")
+                {
+                    UseShellExecute = true,
+                    Verb = "runas"
+                };
+                return Process.Start(psi);
+            }
+            catch
+            {
+                try { File.Delete(tempCer); } catch { }
+                throw;
+            }
         }
 
         public async Task RegenerateRootCertificateAsync(IProgress<string> progress = null)
@@ -340,7 +493,7 @@ namespace WSAppBak.Services
         public X509Certificate2 GetRootCertificateInfo()
         {
             if (!File.Exists(_rootCaPath)) return null;
-            return new X509Certificate2(_rootCaPath, CertPassword);
+            return LoadRootCertificate();
         }
 
         public bool IsRootCertificateValid()
@@ -348,7 +501,7 @@ namespace WSAppBak.Services
             if (!File.Exists(_rootCaPath)) return false;
             try
             {
-                var cert = new X509Certificate2(_rootCaPath, CertPassword);
+                var cert = LoadRootCertificate();
                 return cert.NotAfter > DateTime.Now;
             }
             catch { return false; }
