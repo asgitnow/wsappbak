@@ -49,6 +49,7 @@ namespace WSAppBak.ViewModels
             OpenFolderCommand = new RelayCommand(OpenPackageFolder);
             RegenerateCertCommand = new RelayCommand(async () => await RegenerateCertificateAsync());
             DeleteCertCommand = new RelayCommand(async () => await DeleteCertificateAsync());
+            InstallMachineTrustCommand = new RelayCommand(async () => await InstallMachineTrustAsync());
 
             // Set default output path
             OutputPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads", "WSAppBak");
@@ -63,6 +64,7 @@ namespace WSAppBak.ViewModels
         public RelayCommand OpenFolderCommand { get; }
         public RelayCommand RegenerateCertCommand { get; }
         public RelayCommand DeleteCertCommand { get; }
+        public RelayCommand InstallMachineTrustCommand { get; }
 
         private bool _isLoadingApps = true;
 
@@ -174,15 +176,40 @@ namespace WSAppBak.ViewModels
         private void UpdateCertificateStatus()
         {
             var rootCert = _certificateService.GetRootCertificateInfo();
+            _certificateService.RefreshMachineTrustStatus();
             if (rootCert != null)
             {
-                CertificateStatus = $"Root CA: Valid until {rootCert.NotAfter:yyyy-MM-dd}";
+                var trust = _certificateService.IsRootCertificateMachineTrusted
+                    ? "Machine trust: installed"
+                    : "Machine trust: missing (use the button below)";
+                CertificateStatus = $"Root CA: valid until {rootCert.NotAfter:yyyy-MM-dd} | {trust}";
                 IsCertificateReady = true;
             }
             else
             {
                 CertificateStatus = "Certificate not initialized";
                 IsCertificateReady = false;
+            }
+        }
+
+        private async Task InstallMachineTrustAsync()
+        {
+            try
+            {
+                var process = _certificateService.RequestMachineTrustInstall();
+                InfoText = "Administrator privileges requested. Confirm the UAC prompt.";
+                if (process != null)
+                {
+                    await process.WaitForExitAsync();
+                    UpdateCertificateStatus();
+                    InfoText = _certificateService.IsRootCertificateMachineTrusted
+                        ? "Machine trust installed. Repackaged packages can now be installed."
+                        : "Machine trust is still missing. Confirm the UAC prompt or run install-rootca.ps1 as Administrator.";
+                }
+            }
+            catch (Exception ex)
+            {
+                InfoText = $"Could not request administrator privileges: {ex.Message}";
             }
         }
 
@@ -308,22 +335,29 @@ namespace WSAppBak.ViewModels
         }
 
         /// <summary>
-        /// 删除叶证书缓存，下次签名重新创建
+        /// 从系统证书库删除本工具的根/叶证书；软件目录中的 PFX 保留。
         /// </summary>
         private async Task DeleteCertificateAsync()
         {
-            var leafDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "WSAppBak", "LeafCerts");
-            if (Directory.Exists(leafDir))
+            try
             {
-                Directory.Delete(leafDir, true);
-                Directory.CreateDirectory(leafDir);
+                var userRemoved = _certificateService.DeleteCertificatesFromUserStores();
+                var process = _certificateService.RequestDeleteCertificatesFromMachineStores();
+                if (process != null)
+                    await process.WaitForExitAsync();
+
+                UpdateCertificateStatus();
+                InfoText = $"Removed {userRemoved} certificate(s) from the user store. " +
+                           "LocalMachine store cleanup was requested. PFX files in %LOCALAPPDATA% were kept.";
+                InfoBarSeverity = InfoBarSeverity.Informational;
+                InfoBarIsOpen = true;
             }
-            InfoText = "Leaf certificate cache cleared. Next signing will create new.";
-            InfoBarSeverity = InfoBarSeverity.Informational;
-            InfoBarIsOpen = true;
-            await Task.CompletedTask;
+            catch (Exception ex)
+            {
+                InfoText = $"Failed to delete certificates: {ex.Message}";
+                InfoBarSeverity = InfoBarSeverity.Error;
+                InfoBarIsOpen = true;
+            }
         }
 
         private void OpenHelp()

@@ -1,7 +1,10 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Security.Principal;
 using System.Threading.Tasks;
 using System.Linq;
 
@@ -24,6 +27,16 @@ namespace WSAppBak.Services
         private const int LeafCertValidityYears = 10;
         private const int KeySize = 2048;
         private const string CertPassword = "";
+
+        /// <summary>
+        /// 根 CA 是否已安装到 LocalMachine\Root。
+        /// APPX 部署服务（AppXSvc）以 LocalSystem 运行，只使用机器信任存储，
+        /// 仅装到 CurrentUser\Root 会导致重打包包安装失败 0x87EA0003 / 0x80073CF0。
+        /// </summary>
+        public bool IsRootCertificateMachineTrusted { get; private set; }
+
+        /// <summary>当前进程是否已提升为管理员</summary>
+        public bool IsAdministrator { get; private set; }
 
         public CertificateService()
         {
@@ -48,7 +61,7 @@ namespace WSAppBak.Services
             }
 
             progress?.Report("Installing root certificate to trust store...");
-            await EnsureRootCertificateInstalledAsync();
+            await EnsureRootCertificateInstalledAsync(progress);
 
             progress?.Report("Certificate service initialized.");
         }
@@ -66,6 +79,62 @@ namespace WSAppBak.Services
 
             progress?.Report($"Creating new leaf certificate for: {certName}");
             return await CreateLeafCertificateAsync(certName, publisherSubject);
+        }
+
+        /// <summary>
+        /// 删除当前用户证书库中由本工具生成/签发的证书（根 CA 与叶证书）。
+        /// 仅操作 Windows 证书存储，不删除 %LOCALAPPDATA%\WSAppBak\ 下的 PFX。
+        /// </summary>
+        public int DeleteCertificatesFromUserStores()
+        {
+            var removed = 0;
+            foreach (var name in new[] { "Root", "CA", "My", "TrustedPublisher" })
+            {
+                try
+                {
+                    using var store = new X509Store(name, StoreLocation.CurrentUser);
+                    store.Open(OpenFlags.ReadWrite);
+                    var matches = store.Certificates.Cast<X509Certificate2>()
+                        .Where(c => IsWsAppBakCertificate(c))
+                        .ToList();
+                    foreach (var cert in matches)
+                    {
+                        store.Remove(cert);
+                        removed++;
+                    }
+                }
+                catch { /* 存储不存在或无权限时跳过 */ }
+            }
+            return removed;
+        }
+
+        /// <summary>
+        /// 通过 UAC 提权删除本机（LocalMachine）证书库中本工具的根/叶证书。
+        /// </summary>
+        public Process RequestDeleteCertificatesFromMachineStores()
+        {
+            var script =
+                "$s='" + RootCaSubject + "'; " +
+                "foreach($n in 'Root','CA','My','TrustedPublisher'){ " +
+                "$st=New-Object System.Security.Cryptography.X509Certificates.X509Store($n,'LocalMachine'); " +
+                "$st.Open('ReadWrite'); " +
+                "$found=@($st.Certificates | Where-Object { $_.Subject -eq $s -or $_.Issuer -eq $s }); " +
+                "foreach($c in $found){ $st.Remove($c) }; " +
+                "$st.Close() }";
+
+            var psi = new ProcessStartInfo("powershell.exe",
+                $"-NoProfile -ExecutionPolicy Bypass -Command \"{script}\"")
+            {
+                UseShellExecute = true,
+                Verb = "runas"
+            };
+            return Process.Start(psi);
+        }
+
+        private bool IsWsAppBakCertificate(X509Certificate2 cert)
+        {
+            return string.Equals(cert.Subject, RootCaSubject, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(cert.Issuer, RootCaSubject, StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>
@@ -154,40 +223,106 @@ namespace WSAppBak.Services
             return leafPath;
         }
 
-        private async Task EnsureRootCertificateInstalledAsync()
+        private async Task EnsureRootCertificateInstalledAsync(IProgress<string> progress = null)
         {
             using var rootCert = new X509Certificate2(_rootCaPath, CertPassword);
 
-            // CurrentUser 级别（无管理员权限要求）
-            using (var userStore = new X509Store(StoreName.Root, StoreLocation.CurrentUser))
-            {
-                userStore.Open(OpenFlags.ReadWrite);
-                var existing = userStore.Certificates.Find(
-                    X509FindType.FindByThumbprint, rootCert.Thumbprint, false);
-                if (existing.Count == 0)
-                    userStore.Add(rootCert);
-                userStore.Close();
-            }
+            // 只安装到 LocalMachine\Root：
+            // AppXSvc 以 LocalSystem 运行，CurrentUser\Root 对它不可见，
+            // 装到用户存储只会让 signtool verify 通过而实际安装失败，属于误导。
+            // LocalMachine 级别（APPX 部署必须，需管理员权限）。
+            // 这里不能静默吞掉失败：否则用户拿到一个"签名正常"的包，
+            // 安装时却在 GetManifestReader 处报 0x87EA0003 / 0x80073CF0。
+            IsAdministrator = IsRunningAsAdministrator();
+            string machineError = null;
 
-            // LocalMachine 级别（APPX 部署需要，需管理员权限）
-            try
+            if (!IsAdministrator)
             {
-                using (var machineStore = new X509Store(StoreName.Root, StoreLocation.LocalMachine))
+                machineError = "process is not elevated";
+            }
+            else
+            {
+                try
                 {
+                    using var machineStore = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
                     machineStore.Open(OpenFlags.ReadWrite);
                     var existing = machineStore.Certificates.Find(
                         X509FindType.FindByThumbprint, rootCert.Thumbprint, false);
                     if (existing.Count == 0)
                         machineStore.Add(rootCert);
-                    machineStore.Close();
+                }
+                catch (Exception ex)
+                {
+                    machineError = ex.Message;
                 }
             }
-            catch
+
+            IsRootCertificateMachineTrusted = IsRootCertificateInstalledToLocalMachine();
+
+            if (IsRootCertificateMachineTrusted)
             {
-                // 无管理员权限时静默失败；用户可用 install-rootca.ps1 手动安装
+                progress?.Report("Root CA is trusted at machine level (LocalMachine\\Root).");
+            }
+            else
+            {
+                progress?.Report(
+                    "Warning: root CA is not installed in LocalMachine\\Root (" +
+                    (machineError ?? "unknown reason") +
+                    "). Repackaged packages will fail to install with 0x87EA0003 / 0x80073CF0. " +
+                    "Run install-rootca.ps1 as Administrator, or click \"Install machine trust (admin)\".");
             }
 
             await Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// 检查根 CA 是否已进入机器信任存储（只读，无需管理员权限）。
+        /// </summary>
+        public bool IsRootCertificateInstalledToLocalMachine()
+        {
+            try
+            {
+                using var rootCert = new X509Certificate2(_rootCaPath, CertPassword);
+                using var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
+                store.Open(OpenFlags.ReadOnly);
+                return store.Certificates.Find(
+                    X509FindType.FindByThumbprint, rootCert.Thumbprint, false).Count > 0;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public void RefreshMachineTrustStatus()
+        {
+            IsRootCertificateMachineTrusted = IsRootCertificateInstalledToLocalMachine();
+        }
+
+        public static bool IsRunningAsAdministrator()
+        {
+            var identity = WindowsIdentity.GetCurrent();
+            return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+
+        /// <summary>
+        /// 通过 UAC 提权把根 CA 安装到 LocalMachine\Root。
+        /// 与仓库自带的 install-rootca.ps1 等价，但不依赖脚本路径。
+        /// </summary>
+        public Process RequestMachineTrustInstall()
+        {
+            var command =
+                $"$c = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2('{_rootCaPath}', ''); " +
+                "$s = New-Object System.Security.Cryptography.X509Certificates.X509Store('Root','LocalMachine'); " +
+                "$s.Open('ReadWrite'); $s.Add($c); $s.Close();";
+
+            var psi = new ProcessStartInfo("powershell.exe",
+                $"-NoProfile -ExecutionPolicy Bypass -Command \"{command}\"")
+            {
+                UseShellExecute = true,
+                Verb = "runas"
+            };
+            return Process.Start(psi);
         }
 
         public async Task RegenerateRootCertificateAsync(IProgress<string> progress = null)

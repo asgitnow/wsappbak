@@ -368,3 +368,16 @@ portfolio/
 
 # Force include Properties (needed for PublishProfiles)
 !WSAppBak/WSAppBak/Properties/
+
+# Local-only research notes and third-party reference sources (not product code)
+WSAppBak/docs/
+WSAppBak/_ref/
+
+# Accidental shell artifact
+WSAppBak/System.Collections.Specialized.OrderedDictionary
+
+# Generated / downloaded app packages
+*.msix
+*.msixbundle
+*.msixvc
+*.xvc

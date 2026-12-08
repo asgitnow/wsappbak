@@ -91,9 +91,14 @@
 
                 <!-- Certificate Status -->
                 <TextBlock Text="Certificate:" Style="{StaticResource BodyTextBlockStyle}"/>
+                <TextBlock Text="{x:Bind ViewModel.CertificateStatus, Mode=OneWay}"
+                           TextWrapping="Wrap" MaxWidth="580"
+                           VerticalAlignment="Center"/>
                 <StackPanel Orientation="Horizontal" Spacing="10">
-                    <TextBlock Text="{x:Bind ViewModel.CertificateStatus, Mode=OneWay}"
-                               VerticalAlignment="Center"/>
+                    <Button Content="Install machine trust (admin)"
+                            Command="{x:Bind ViewModel.InstallMachineTrustCommand}"
+                            IsEnabled="{x:Bind ViewModel.IsControlsEnabled, Mode=OneWay}"
+                            FontSize="12" Padding="8,2"/>
                     <Button Content="Regenerate"
                             Command="{x:Bind ViewModel.RegenerateCertCommand}"
                             IsEnabled="{x:Bind ViewModel.IsControlsEnabled, Mode=OneWay}"
