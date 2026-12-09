@@ -39,6 +39,14 @@
         clsid="{50CA0A46-1588-4161-8ED2-EF9E469CED5D}"
         threadingModel="Both"
         description="AppxPackagingDiagnosticEventSinkManager class"/>
+    <comClass
+        clsid="{FB1B3839-09DA-404F-B002-9CBB8DA5CA4F}"
+        threadingModel="Both"
+        description="AppxPackaging extensions service provider"/>
+    <comClass
+        clsid="{372A406A-E638-4E7C-8204-3455666F1386}"
+        threadingModel="Both"
+        description="AppxXmlCacheInternal class"/>
   </file>
 
   <dependency>

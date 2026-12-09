@@ -1,0 +1,143 @@
+using System;
+using System.IO;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using WSAppBak.Services;
+
+namespace WSAppBak.Tests
+{
+    public static class PackageSourceTests
+    {
+        public static void Run()
+        {
+            Console.WriteLine();
+            Console.WriteLine("[PackageSource]");
+
+            SafeExtraction().GetAwaiter().GetResult();
+            MaliciousExtraction();
+            BundleArchitecture().GetAwaiter().GetResult();
+            FolderSource();
+            XvcDiagnostic();
+        }
+
+        private const string Manifest =
+            "<Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\">" +
+            "<Identity Name=\"Test.App\" Publisher=\"CN=Test\" Version=\"1.0.0.0\" ProcessorArchitecture=\"x64\" />" +
+            "</Package>";
+
+        private static string CreateZip(string path, params (string Name, string Content)[] entries)
+        {
+            using var fs = File.Create(path);
+            using var zip = new ZipArchive(fs, ZipArchiveMode.Create, true);
+            foreach (var (name, content) in entries)
+            {
+                var entry = zip.CreateEntry(name);
+                using var writer = new StreamWriter(entry.Open());
+                writer.Write(content);
+            }
+            return path;
+        }
+
+        private static async Task SafeExtraction()
+        {
+            var root = TestDir.New("safe");
+            var name = "pkg_safe_" + Guid.NewGuid().ToString("N");
+            var path = Path.Combine(root, name + ".msix");
+            CreateZip(path, ("AppxManifest.xml", Manifest), ("SketchBookPro/data.txt", "payload"));
+
+            var source = await PackageSource.FromPackageFileAsync(path);
+            Program.Check(File.Exists(Path.Combine(source.WorkingDirectory, "AppxManifest.xml")), "manifest extracted from package");
+            Program.Check(File.Exists(Path.Combine(source.WorkingDirectory, "SketchBookPro", "data.txt")), "nested payload extracted from package");
+            Program.Check(source.SourceType == PackageSourceType.PackageFile, "source type is PackageFile");
+
+            var dir = source.WorkingDirectory;
+            source.Cleanup();
+            Program.Check(!Directory.Exists(dir), "working directory removed by Cleanup");
+        }
+
+        private static void MaliciousExtraction()
+        {
+            var root = TestDir.New("malicious");
+            var name = "pkg_bad_" + Guid.NewGuid().ToString("N");
+            var escapeName = "escape_" + Guid.NewGuid().ToString("N") + ".txt";
+            var path = Path.Combine(root, name + ".msix");
+            CreateZip(path, ("AppxManifest.xml", Manifest), ("../" + escapeName, "pwned"));
+
+            Program.Throws<InvalidDataException>(
+                () => PackageSource.FromPackageFileAsync(path).GetAwaiter().GetResult(),
+                "malicious package rejected");
+            Program.Check(!File.Exists(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WSAppBak", "Working", escapeName)), "no file written outside working directory");
+        }
+
+        private static async Task BundleArchitecture()
+        {
+            var root = TestDir.New("bundle");
+            var innerDir = Path.Combine(root, "inner");
+            Directory.CreateDirectory(innerDir);
+
+            foreach (var arch in new[] { "x64", "arm64" })
+                CreateZip(Path.Combine(innerDir, $"bundle_{arch}.msix"), ("AppxManifest.xml", Manifest));
+
+            var bundlePath = Path.Combine(root, "bundle_test.msixbundle");
+            using (var fs = File.Create(bundlePath))
+            using (var zip = new ZipArchive(fs, ZipArchiveMode.Create, true))
+            {
+                foreach (var arch in new[] { "x64", "arm64" })
+                    zip.CreateEntryFromFile(Path.Combine(innerDir, $"bundle_{arch}.msix"), $"bundle_{arch}.msix");
+            }
+
+            var source = await PackageSource.FromPackageFileAsync(bundlePath);
+            var expected = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "bundle_arm64" : "bundle_x64";
+            Program.Check(source.PackageName == expected, $"architecture match selected ({expected})");
+            Program.Check(File.Exists(Path.Combine(source.WorkingDirectory, "AppxManifest.xml")), "inner package extracted");
+            source.Cleanup();
+        }
+
+        private static void FolderSource()
+        {
+            var folder = TestDir.New("folder");
+            File.WriteAllText(Path.Combine(folder, "AppxManifest.xml"), Manifest);
+
+            var source = PackageSource.FromFolderAsync(folder).GetAwaiter().GetResult();
+            Program.Check(source.ManifestPath == Path.Combine(folder, "AppxManifest.xml"), "folder manifest path resolved");
+            Program.Check(source.SourceType == PackageSourceType.Folder, "source type is Folder");
+            source.Cleanup();
+            Program.Check(Directory.Exists(folder), "Cleanup keeps user-supplied folder");
+        }
+
+        private static void XvcDiagnostic()
+        {
+            var root = TestDir.New("xvc");
+            var xvdPath = Path.Combine(root, "game.msixvc");
+            var bytes = new byte[0x208];
+            bytes[0x200] = (byte)'m'; bytes[0x201] = (byte)'s'; bytes[0x202] = (byte)'f'; bytes[0x203] = (byte)'t';
+            bytes[0x204] = (byte)'-'; bytes[0x205] = (byte)'x'; bytes[0x206] = (byte)'v'; bytes[0x207] = (byte)'d';
+            File.WriteAllBytes(xvdPath, bytes);
+
+            try
+            {
+                PackageSource.FromPackageFileAsync(xvdPath).GetAwaiter().GetResult();
+                Program.Check(false, "XVD container rejected");
+            }
+            catch (InvalidOperationException ex)
+            {
+                Program.Check(ex.Message.Contains("msft-xvd"), "XVD signature detected in diagnostic");
+            }
+
+            var genericPath = Path.Combine(root, "unknown.xvc");
+            File.WriteAllText(genericPath, "not an xvd");
+            try
+            {
+                PackageSource.FromPackageFileAsync(genericPath).GetAwaiter().GetResult();
+                Program.Check(false, "non-XVC container rejected");
+            }
+            catch (InvalidOperationException ex)
+            {
+                Program.Check(ex.Message.Contains("XVC"), "generic XVC diagnostic emitted");
+            }
+        }
+    }
+}

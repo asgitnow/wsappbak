@@ -12,7 +12,7 @@ The original tool generated a new certificate with `MakeCert.exe` on every backu
 
 - **Root CA**: created on first run with the code-signing EKU (`1.3.6.1.5.5.7.3.3`). Installed into `LocalMachine\Root`.
 - **Leaf certificate**: issued by the root CA, with its subject automatically set to the manifest Publisher so APPX signature validation succeeds. Created/reused on each signing operation.
-- **Passwordless PFX**, matching the original `MakeCert.exe` + `Pvk2Pfx.exe` behavior.
+- **Passwordless PFX**.
 - Everything is stored under `%LOCALAPPDATA%\WSAppBak\` — no manual certificate management.
 
 ### 2. Unified package pipeline
@@ -32,8 +32,8 @@ The original tool supported installed applications only. All of the following in
 
 The original required MSIX packaging to run (Visual Studio `DesktopBridge` targets). This version:
 
-- Initializes the Windows App Runtime with `Bootstrap.Initialize(0x10008)` + `ComWrappersSupport.InitializeComWrappers()`
-- Builds and runs directly with `dotnet build /p:Platform=x64 /p:RuntimeIdentifier=win10-x64`
+- Initializes the Windows App Runtime with `Bootstrap.Initialize(0x20007)` + `ComWrappersSupport.InitializeComWrappers()`
+- Builds and runs directly with `dotnet build /p:Platform=x64`
 - No Visual Studio and no MSIX packaging constraint
 
 ### 4. CLI debug mode
@@ -61,10 +61,16 @@ For `.msixbundle` / `.appxbundle`, the tool detects the local CPU architecture (
 
 ```powershell
 dotnet restore WSAppBak\WSAppBak\WSAppBak.csproj
-dotnet build WSAppBak\WSAppBak\WSAppBak.csproj /p:Platform=x64 /p:RuntimeIdentifier=win10-x64
+dotnet build WSAppBak\WSAppBak\WSAppBak.csproj /p:Platform=x64
 ```
 
-Output: `bin\x64\Debug\net6.0-windows10.0.19041.0\win10-x64\WSAppBak.exe`
+Output: `bin\x64\Debug\net11.0-windows10.0.19041.0\WSAppBak.exe`
+
+## Unit tests
+
+```powershell
+dotnet run --project tests\WSAppBak.Tests\WSAppBak.Tests.csproj
+```
 
 ## Deploy the signed package
 
@@ -84,14 +90,12 @@ This project is a modified version of [MadCkull/WSAppBak: A WinUi based tool to 
 
 ## Tech stack
 
-- WinUI 3 (Windows App SDK 1.8)
-- .NET 6.0
-- WSTools: MakeAppx.exe / SignTool.exe / MakeCert.exe / Pvk2Pfx.exe
+- WinUI 3 (Windows App SDK 2.7.2)
+- .NET 11
+- WSTools: MakeAppx.exe / SignTool.exe (from Windows SDK BuildTools 10.0.26100.9457)
 - Certificates: `System.Security.Cryptography.X509Certificates`
 
 ## Todo
 
-- Add custom output location support
-- Update dependencies: migrate from the discontinued .NET 6.0 base to .NET 11
 - Add multilingual support
 - Add automatic decryption and repackaging support for `.msixvc` / `.xvc` (requires a Microsoft account that owns the game)

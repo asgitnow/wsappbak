@@ -22,7 +22,7 @@ namespace WSAppBak.Services
         /// <summary>
         /// 创建 Appx 包
         /// </summary>
-        public async Task CreateAppxPackageAsync(WSAppInfo appInfo, Action<string> statusCallback)
+        public async Task<string> CreateAppxPackageAsync(WSAppInfo appInfo, Action<string> statusCallback)
         {
             statusCallback?.Invoke("Creating Appx File...");
             var makeAppxPath = Path.Combine(_appCurrentDir, "WSTools", "MakeAppx.exe");
@@ -47,6 +47,8 @@ namespace WSAppBak.Services
             }
 
             statusCallback?.Invoke($"'{appInfo.FileName}.appx' Created.");
+            appInfo.OutputFilePath = outputAppxPath;
+            return outputAppxPath;
         }
 
         /// <summary>
@@ -61,7 +63,10 @@ namespace WSAppBak.Services
                 throw new FileNotFoundException("Can't Sign the Package. 'SignTool.exe' file not found!");
             }
 
-            var appxPath = Path.Combine(appInfo.OutputPath, $"{appInfo.FileName}.appx");
+            // 只签本次打包产生的精确文件，不扫描输出目录，避免误签/误报旧包。
+            if (string.IsNullOrEmpty(appInfo.OutputFilePath) || !File.Exists(appInfo.OutputFilePath))
+                throw new FileNotFoundException("Package output path is missing or invalid.", appInfo.OutputFilePath);
+            var appxPath = appInfo.OutputFilePath;
 
             // 直接用指定的 PFX 文件签名；不加 -a 避免自动选根CA
             var args = $"sign -fd SHA256 -f \"{certificatePath}\" \"{appxPath}\"";
@@ -106,6 +111,13 @@ namespace WSAppBak.Services
             if (!string.IsNullOrWhiteSpace(error))
             {
                 output += Environment.NewLine + error;
+            }
+
+            // 不能只看输出文本：部分工具失败时仍可能输出包含成功字样的日志。
+            if (process.ExitCode != 0)
+            {
+                throw new InvalidOperationException(
+                    $"{Path.GetFileName(fileName)} exited with code {process.ExitCode}.{Environment.NewLine}{output}");
             }
 
             return output;

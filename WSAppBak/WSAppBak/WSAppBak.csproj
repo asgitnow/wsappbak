@@ -1,13 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net6.0-windows10.0.19041.0</TargetFramework>
+    <TargetFramework>net11.0-windows10.0.19041.0</TargetFramework>
     <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
     <RootNamespace>WSAppBak</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <Platforms>x86;x64;ARM64</Platforms>
-    <RuntimeIdentifiers>win10-x86;win10-x64;win10-arm64</RuntimeIdentifiers>
     <UseWinUI>true</UseWinUI>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
   </PropertyGroup>
@@ -17,7 +16,6 @@
     <None Remove="WSTools\appxsip.dll" />
     <None Remove="WSTools\makeappx.exe" />
     <None Remove="WSTools\MakeAppx.exe.manifest" />
-    <None Remove="WSTools\makecert.exe" />
     <None Remove="WSTools\mfdetours.dll" />
     <None Remove="WSTools\Microsoft.Diagnostics.Tracing.EventSource.dll" />
     <None Remove="WSTools\Microsoft.Windows.Build.Appx.AppxPackaging.dll.manifest" />
@@ -32,7 +30,6 @@
     <None Remove="WSTools\opcservices.dll" />
     <None Remove="WSTools\provisioningtesthelper.dll" />
     <None Remove="WSTools\ProvisioningTestHelper.psd1" />
-    <None Remove="WSTools\pvk2pfx.exe" />
     <None Remove="WSTools\signtool.exe" />
     <None Remove="WSTools\signtool.exe.manifest" />
     <None Remove="WSTools\tedutil.dll" />
@@ -51,9 +48,6 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="WSTools\MakeAppx.exe.manifest">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
-    <Content Include="WSTools\makecert.exe">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
     <Content Include="WSTools\mfdetours.dll">
@@ -98,9 +92,6 @@
     <Content Include="WSTools\ProvisioningTestHelper.psd1">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
-    <Content Include="WSTools\pvk2pfx.exe">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </Content>
     <Content Include="WSTools\signtool.exe">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </Content>
@@ -122,8 +113,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
-    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.4654" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.2" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.9457" />
     <Manifest Include="$(ApplicationManifest)" />
   </ItemGroup>
 

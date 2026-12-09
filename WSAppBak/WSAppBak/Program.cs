@@ -18,15 +18,17 @@ namespace WSAppBak
         {
             if (args.Length > 0 && args[0] == "--cli")
             {
-                // CLI mode: run processing pipeline without WinUI
-                RunCliAsync(args).GetAwaiter().GetResult();
+                // CLI mode: run processing pipeline without WinUI.
+                // 失败必须以非零退出码结束，便于自动化/CI 判断。
+                var success = RunCliAsync(args).GetAwaiter().GetResult();
+                if (!success) Environment.ExitCode = 1;
                 return;
             }
 
             // GUI mode
             try
             {
-                Bootstrap.Initialize(0x10008);
+                Bootstrap.Initialize(0x20007);
             }
             catch (Exception ex)
             {
@@ -50,11 +52,11 @@ namespace WSAppBak
             }
         }
 
-        static async Task RunCliAsync(string[] args)
+        static async Task<bool> RunCliAsync(string[] args)
         {
             try
             {
-                Bootstrap.Initialize(0x10008);
+                Bootstrap.Initialize(0x20007);
                 Console.WriteLine("[CLI] Bootstrap OK");
             }
             catch (Exception ex)
@@ -77,43 +79,47 @@ namespace WSAppBak
             Directory.CreateDirectory(outputPath);
             Console.WriteLine($"[CLI] Output: {outputPath}");
 
+            var allSucceeded = true;
             for (int i = 1; i < args.Length; i++)
             {
                 if (args[i] == "--installed" && i + 1 < args.Length)
                 {
                     var appName = args[++i];
                     Console.WriteLine($"[CLI] Processing installed app: {appName}");
-                    await RunStepSafeAsync(() => ProcessInstalledAppAsync(appName, outputPath));
+                    allSucceeded &= await RunStepSafeAsync(() => ProcessInstalledAppAsync(appName, outputPath));
                 }
                 else if (args[i] == "--file" && i + 1 < args.Length)
                 {
                     var filePath = args[++i];
                     Console.WriteLine($"[CLI] Processing file: {filePath}");
-                    await RunStepSafeAsync(() => ProcessFileAsync(filePath, outputPath));
+                    allSucceeded &= await RunStepSafeAsync(() => ProcessFileAsync(filePath, outputPath));
                 }
                 else if (args[i] == "--folder" && i + 1 < args.Length)
                 {
                     var folderPath = args[++i];
                     Console.WriteLine($"[CLI] Processing folder: {folderPath}");
-                    await RunStepSafeAsync(() => ProcessFolderAsync(folderPath, outputPath));
+                    allSucceeded &= await RunStepSafeAsync(() => ProcessFolderAsync(folderPath, outputPath));
                 }
             }
 
             Console.WriteLine("[CLI] Done");
+            return allSucceeded;
         }
 
         /// <summary>
         /// 包装单个处理步骤：异常转为 [CLI] FAILED 输出，不中断后续步骤、不崩进程。
         /// </summary>
-        static async Task RunStepSafeAsync(Func<Task> step)
+        static async Task<bool> RunStepSafeAsync(Func<Task> step)
         {
             try
             {
                 await step();
+                return true;
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"[CLI] FAILED: {ex.Message}");
+                return false;
             }
         }
 
@@ -130,7 +136,7 @@ namespace WSAppBak
                 Console.WriteLine($"[CLI] Installed app '{appName}' not found. Available:");
                 foreach (var a in apps.Where(x => x.InstalledPath != null).Take(20))
                     Console.WriteLine($"  - {a.Name}  [{a.InstalledPath}]");
-                return;
+                throw new InvalidOperationException($"Installed app '{appName}' not found.");
             }
 
             Console.WriteLine($"[CLI] Found: {app.Name}");
@@ -171,8 +177,7 @@ namespace WSAppBak
         {
             if (!File.Exists(filePath))
             {
-                Console.WriteLine($"[CLI] File not found: {filePath}");
-                return;
+                throw new FileNotFoundException("CLI input file not found.", filePath);
             }
 
             Console.WriteLine($"[CLI] File size: {new FileInfo(filePath).Length} bytes");
@@ -208,8 +213,7 @@ namespace WSAppBak
         {
             if (!Directory.Exists(folderPath))
             {
-                Console.WriteLine($"[CLI] Folder not found: {folderPath}");
-                return;
+                throw new DirectoryNotFoundException($"CLI input folder not found: {folderPath}");
             }
 
             Console.WriteLine("[CLI] Step 1: Creating PackageSource...");

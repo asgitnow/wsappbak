@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -6,6 +7,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using System.Xml;
 using Windows.ApplicationModel;
+using Windows.Foundation.Metadata;
 using Windows.Management.Deployment;
 using Windows.Storage;
 using Windows.Storage.Streams;
@@ -16,6 +18,9 @@ namespace WSAppBak.Services
 {
     public class AppRetrievalService
     {
+        private static readonly ConcurrentDictionary<string, BitmapImage> IconCache =
+            new ConcurrentDictionary<string, BitmapImage>();
+
         private static readonly HashSet<string> SystemAppPrefixes = new HashSet<string>
         {
             "1527c705-839a-4832-9118-54d4Bd6a0c89",
@@ -59,23 +64,16 @@ namespace WSAppBak.Services
             // Ensure we are running with enough privileges or handle access denied, though for current user it should be fine.
             var packages = packageManager.FindPackagesForUser(string.Empty);
 
-            var installedApps = new List<InstalledApp>();
+            var candidates = new List<(InstalledApp App, Package Package)>();
 
             foreach (var package in packages)
             {
                 try
                 {
-                    if (IsSystemOrDependencyApp(package))
-                    {
-                        continue;
-                    }
+                    if (IsSystemOrDependencyApp(package)) continue;
+                    if (package.InstalledLocation == null) continue;
 
-                    var installedLocation = package.InstalledLocation;
-                    if (installedLocation == null) continue;
-
-                    var app = InstalledApp.FromPackage(package);
-                    app.IconSource = await GetAppIconAsync(package);
-                    installedApps.Add(app);
+                    candidates.Add((InstalledApp.FromPackage(package), package));
                 }
                 catch (Exception)
                 {
@@ -83,7 +81,14 @@ namespace WSAppBak.Services
                 }
             }
 
-            return installedApps.OrderBy(app => app.Name).ToList();
+            // 图标读取是 IO 密集操作；并发加载而不是逐个 await。
+            await Task.WhenAll(candidates.Select(async item =>
+            {
+                try { item.App.IconSource = await GetAppIconAsync(item.Package); }
+                catch { /* 单个应用图标失败不影响列表 */ }
+            }));
+
+            return candidates.Select(item => item.App).OrderBy(app => app.Name).ToList();
         }
 
         private bool IsSystemOrDependencyApp(Package package)
@@ -95,7 +100,8 @@ namespace WSAppBak.Services
                     || string.IsNullOrWhiteSpace(package.DisplayName)
                     || package.DisplayName == "App"
                     || package.DisplayName == "Application"
-                    || SystemAppPrefixes.Any(prefix => package.Id.FullName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    || SystemAppPrefixes.Any(prefix =>
+                        (package.Id?.FullName ?? string.Empty).StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                     || package.IsFramework
                     || package.IsResourcePackage;
             }
@@ -107,6 +113,10 @@ namespace WSAppBak.Services
 
         private async Task<BitmapImage> GetAppIconAsync(Package package)
         {
+            var key = package.Id?.FullName ?? package.DisplayName ?? "unknown";
+            if (IconCache.TryGetValue(key, out var cached))
+                return cached;
+
             try
             {
                 var appListEntries = await package.GetAppListEntriesAsync();
@@ -115,26 +125,22 @@ namespace WSAppBak.Services
                 {
                     var logoStreamRef = entry.DisplayInfo.GetLogo(new Windows.Foundation.Size(50, 50));
                     if (logoStreamRef != null)
-                    {
-                        using (var stream = await logoStreamRef.OpenReadAsync())
-                        {
-                            var bitmapImage = new BitmapImage();
-                            await bitmapImage.SetSourceAsync(stream);
-                            return bitmapImage;
-                        }
-                    }
+                        return IconCache.GetOrAdd(key, await ToBitmapAsync(logoStreamRef));
                 }
-                
-                // Fallback to package logo if AppListEntries is empty
-                var packageLogoStreamRef = package.GetLogoAsRandomAccessStreamReference(new Windows.Foundation.Size(50, 50));
-                if (packageLogoStreamRef != null)
+
+                // Fallback to package logo if AppListEntries is empty.
+                // The Size overload requires 10.0.19041; on older supported OS
+                // versions there is no usable projection here, so return null.
+                if (ApiInformation.IsMethodPresent(
+                        "Windows.ApplicationModel.Package",
+                        "GetLogoAsRandomAccessStreamReference", 1))
                 {
-                    using (var stream = await packageLogoStreamRef.OpenReadAsync())
-                    {
-                        var bitmapImage = new BitmapImage();
-                        await bitmapImage.SetSourceAsync(stream);
-                        return bitmapImage;
-                    }
+#pragma warning disable CA1416 // runtime-guarded by ApiInformation.IsMethodPresent above
+                    var packageLogoStreamRef = package.GetLogoAsRandomAccessStreamReference(
+                        new Windows.Foundation.Size(50, 50));
+#pragma warning restore CA1416
+                    if (packageLogoStreamRef != null)
+                        return IconCache.GetOrAdd(key, await ToBitmapAsync(packageLogoStreamRef));
                 }
             }
             catch (Exception ex)
@@ -143,6 +149,15 @@ namespace WSAppBak.Services
             }
 
             return null;
+        }
+
+        private static async Task<BitmapImage> ToBitmapAsync(IRandomAccessStreamReference reference)
+        {
+            using var stream = await reference.OpenReadAsync();
+            // 在解码阶段就缩到显示尺寸，避免把原始大图完整解码进内存。
+            var bitmap = new BitmapImage { DecodePixelWidth = 50, DecodePixelHeight = 50 };
+            await bitmap.SetSourceAsync(stream);
+            return bitmap;
         }
     }
 }

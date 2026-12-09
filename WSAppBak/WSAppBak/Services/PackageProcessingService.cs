@@ -1,8 +1,8 @@
 using System;
 using System.IO;
-using System.Linq;
+using System.IO.Compression;
 using System.Threading.Tasks;
-using System.Runtime.InteropServices;
+using System.Xml.Linq;
 using WSAppBak.Models;
 
 namespace WSAppBak.Services
@@ -44,23 +44,63 @@ namespace WSAppBak.Services
             ProcessingOptions options,
             IProgress<string> progress = null)
         {
+            // 入口校验必须在 try/finally 之前：否则 source 为 null 时
+            // finally 里的 Cleanup() 会再次抛异常，覆盖本应返回的结果。
+            if (source == null)
+                return Failure("Package source is null.");
+            if (options == null)
+                return FailureAndCleanup(source, "Processing options are null.");
+            if (string.IsNullOrWhiteSpace(options.OutputPath))
+                return FailureAndCleanup(source, "Output path is empty.");
+
+            string outputPath;
+            try
+            {
+                outputPath = Path.GetFullPath(options.OutputPath);
+            }
+            catch (Exception ex)
+            {
+                return FailureAndCleanup(source, $"Invalid output path: {ex.Message}");
+            }
+
+            if (PathsConflict(outputPath, source.WorkingDirectory, out var conflict))
+                return FailureAndCleanup(source, conflict);
+
+            try
+            {
+                Directory.CreateDirectory(outputPath);
+                if (!IsDirectoryWritable(outputPath, out var writeError))
+                    return FailureAndCleanup(source, writeError);
+            }
+            catch (Exception ex)
+            {
+                return FailureAndCleanup(source, $"Output directory is not usable: {ex.Message}");
+            }
+
+            options.OutputPath = outputPath;
+
             try
             {
                 progress?.Report($"Processing package: {source.PackageName}");
 
                 var appInfo = await ReadManifestAsync(source);
-                Directory.CreateDirectory(options.OutputPath);
-                appInfo.OutputPath = options.OutputPath;
+                appInfo.OutputPath = outputPath;
 
                 if (!string.IsNullOrEmpty(options.CustomPublisher))
                     appInfo.Publisher = options.CustomPublisher;
                 if (!string.IsNullOrEmpty(options.CustomVersion))
                     appInfo.Version = options.CustomVersion;
 
+                string outputFilePath;
                 if (options.Repackage)
                 {
                     progress?.Report("Repackaging...");
-                    await _appPackageService.CreateAppxPackageAsync(appInfo, msg => progress?.Report(msg));
+                    outputFilePath = await _appPackageService.CreateAppxPackageAsync(appInfo, msg => progress?.Report(msg));
+                }
+                else
+                {
+                    outputFilePath = Path.Combine(outputPath, $"{appInfo.FileName}.appx");
+                    appInfo.OutputFilePath = outputFilePath;
                 }
 
                 if (options.Sign)
@@ -78,7 +118,8 @@ namespace WSAppBak.Services
                     }
                 }
 
-                var outputFilePath = GetOutputFilePath(appInfo);
+                VerifyOutputPackage(outputFilePath, appInfo, options);
+
                 progress?.Report("Processing completed successfully.");
 
                 return new ProcessingResult
@@ -98,7 +139,71 @@ namespace WSAppBak.Services
             }
             finally
             {
-                source.Cleanup();
+                // 清理失败不能覆盖已得出的处理结果。
+                try { source?.Cleanup(); }
+                catch { }
+            }
+        }
+
+        private static ProcessingResult Failure(string message)
+        {
+            return new ProcessingResult { Success = false, Message = message };
+        }
+
+        private static ProcessingResult FailureAndCleanup(PackageSource source, string message)
+        {
+            try { source?.Cleanup(); }
+            catch { }
+            return Failure(message);
+        }
+
+        private static bool PathsConflict(string outputPath, string workingDirectory, out string error)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(workingDirectory))
+                return false;
+
+            string working;
+            try { working = Path.TrimEndingDirectorySeparator(Path.GetFullPath(workingDirectory)); }
+            catch { return false; }
+
+            var output = Path.TrimEndingDirectorySeparator(outputPath);
+            if (string.Equals(output, working, StringComparison.OrdinalIgnoreCase))
+            {
+                error = "Output directory conflicts with the package working directory.";
+                return true;
+            }
+            if (output.StartsWith(working + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                error = "Output directory is inside the package working directory.";
+                return true;
+            }
+            if (working.StartsWith(output + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                error = "Package working directory is inside the output directory.";
+                return true;
+            }
+            return false;
+        }
+
+        private static bool IsDirectoryWritable(string directory, out string error)
+        {
+            error = null;
+            var probe = Path.Combine(directory, $".wsappbak_write_probe_{Guid.NewGuid():N}");
+            try
+            {
+                File.WriteAllBytes(probe, Array.Empty<byte>());
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = $"Output directory is not writable: {ex.Message}";
+                return false;
+            }
+            finally
+            {
+                try { if (File.Exists(probe)) File.Delete(probe); }
+                catch { }
             }
         }
 
@@ -116,6 +221,7 @@ namespace WSAppBak.Services
                 appInfo.Publisher = source.ManifestPublisher;
                 appInfo.Version = source.ManifestVersion;
                 appInfo.ProcessorArchitecture = source.ManifestArchitecture;
+                ValidateManifestMetadata(appInfo);
                 return appInfo;
             }
 
@@ -136,15 +242,72 @@ namespace WSAppBak.Services
                 }
             }
 
+            ValidateManifestMetadata(appInfo);
             return appInfo;
         }
 
-        private string GetOutputFilePath(WSAppInfo appInfo)
+        private static void VerifyOutputPackage(string path, WSAppInfo expected, ProcessingOptions options)
         {
-            var outputDir = new DirectoryInfo(appInfo.OutputPath);
-            if (!outputDir.Exists) return null;
-            var appxFile = outputDir.GetFiles("*.appx").FirstOrDefault();
-            return appxFile?.FullName;
+            var file = new FileInfo(path);
+            if (!file.Exists)
+                throw new FileNotFoundException("Package output file was not created.", path);
+            if (file.Length == 0)
+                throw new InvalidDataException("Package output file is empty.");
+
+            try
+            {
+                using var archive = ZipFile.OpenRead(path);
+                if (archive.GetEntry("AppxManifest.xml") == null)
+                    throw new InvalidDataException("Produced package has no AppxManifest.xml.");
+                if (archive.GetEntry("AppxBlockMap.xml") == null)
+                    throw new InvalidDataException("Produced package has no AppxBlockMap.xml.");
+                if (options.Sign && archive.GetEntry("AppxSignature.p7x") == null)
+                    throw new InvalidDataException("Produced package was not signed.");
+
+                var manifestEntry = archive.GetEntry("AppxManifest.xml");
+                using var stream = manifestEntry.Open();
+                var document = XDocument.Load(stream);
+                var ns = (XNamespace)"http://schemas.microsoft.com/appx/manifest/foundation/windows10";
+                var identity = document.Root?.Element(ns + "Identity");
+                if (identity == null)
+                    throw new InvalidDataException("Produced package manifest has no <Identity>.");
+
+                if (identity.Attribute("Name")?.Value != expected.Name)
+                    throw new InvalidDataException("Produced package identity Name does not match the source manifest.");
+                if (identity.Attribute("Version")?.Value != expected.Version)
+                    throw new InvalidDataException("Produced package identity Version does not match the source manifest.");
+                if (string.IsNullOrEmpty(options.CustomPublisher) &&
+                    identity.Attribute("Publisher")?.Value != expected.Publisher)
+                    throw new InvalidDataException("Produced package identity Publisher does not match the source manifest.");
+            }
+            catch (InvalidDataException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidDataException($"Produced package is not a valid APPX: {ex.Message}", ex);
+            }
+        }
+
+        private static void ValidateManifestMetadata(WSAppInfo appInfo)
+        {
+            if (string.IsNullOrWhiteSpace(appInfo.Name))
+                throw new InvalidDataException("Manifest <Identity Name> is missing or empty.");
+            if (string.IsNullOrWhiteSpace(appInfo.Publisher))
+                throw new InvalidDataException("Manifest <Identity Publisher> is missing or empty.");
+            if (string.IsNullOrWhiteSpace(appInfo.Version) || !System.Version.TryParse(appInfo.Version, out _))
+                throw new InvalidDataException("Manifest <Identity Version> is missing or invalid.");
+
+            var arch = appInfo.ProcessorArchitecture ?? string.Empty;
+            var knownArchitecture =
+                arch.Equals("x86", StringComparison.OrdinalIgnoreCase) ||
+                arch.Equals("x64", StringComparison.OrdinalIgnoreCase) ||
+                arch.Equals("arm", StringComparison.OrdinalIgnoreCase) ||
+                arch.Equals("arm64", StringComparison.OrdinalIgnoreCase) ||
+                arch.Equals("neutral", StringComparison.OrdinalIgnoreCase);
+            if (!knownArchitecture)
+                throw new InvalidDataException($"Manifest <Identity ProcessorArchitecture> is invalid: '{arch}'.");
         }
 
         public CertificateService CertificateService => _certificateService;

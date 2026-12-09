@@ -23,17 +23,19 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 8.0.x
+          dotnet-version: 11.0.x
 
       - name: Restore
         run: dotnet restore WSAppBak/WSAppBak/WSAppBak.csproj
+
+      - name: Run unit tests
+        run: dotnet run --project tests/WSAppBak.Tests/WSAppBak.Tests.csproj
 
       - name: Publish portable x64
         run: |
           dotnet publish WSAppBak/WSAppBak/WSAppBak.csproj `
             -c Release `
             /p:Platform=x64 `
-            /p:RuntimeIdentifier=win10-x64 `
             /p:WindowsPackageType=None `
             /p:WindowsAppSDKSelfContained=false `
             /p:Version=${{ env.APP_VERSION }} `

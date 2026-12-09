@@ -89,6 +89,12 @@ namespace WSAppBak.ViewModels
             set
             {
                 _selectedApp = value;
+                if (value != null && _externalPackageSource != null)
+                {
+                    _externalPackageSource.Cleanup();
+                    _externalPackageSource = null;
+                    OnPropertyChanged(nameof(HasExternalPackageSource));
+                }
                 OnPropertyChanged();
                 StartCommand.RaiseCanExecuteChanged();
             }
@@ -175,7 +181,7 @@ namespace WSAppBak.ViewModels
 
         private void UpdateCertificateStatus()
         {
-            var rootCert = _certificateService.GetRootCertificateInfo();
+            using var rootCert = _certificateService.GetRootCertificateInfo();
             _certificateService.RefreshMachineTrustStatus();
             if (rootCert != null)
             {
@@ -298,6 +304,9 @@ namespace WSAppBak.ViewModels
         /// </summary>
         public void SetExternalPackageSource(PackageSource source)
         {
+            // 替换输入时释放上一个源持有的工作目录，避免临时文件堆积。
+            if (!ReferenceEquals(_externalPackageSource, source))
+                _externalPackageSource?.Cleanup();
             _externalPackageSource = source;
             SelectedApp = null;
             OnPropertyChanged(nameof(HasExternalPackageSource));

@@ -44,11 +44,17 @@ namespace WSAppBak.Services
         /// <summary>当前进程是否已提升为管理员</summary>
         public bool IsAdministrator { get; private set; }
 
-        public CertificateService()
+        /// <summary>仅供单元测试：跳过系统证书存储的安装/删除，避免污染测试机。</summary>
+        public bool SkipTrustStoreInstallation { get; set; }
+
+        public CertificateService() : this(Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WSAppBak"))
         {
-            _baseDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "WSAppBak");
+        }
+
+        public CertificateService(string baseDir)
+        {
+            _baseDir = baseDir;
             _rootCaPath = Path.Combine(_baseDir, "WSAppBak_RootCA.pfx");
             _leafCertDir = Path.Combine(_baseDir, "LeafCerts");
 
@@ -61,7 +67,15 @@ namespace WSAppBak.Services
         /// </summary>
         private X509Certificate2 LoadRootCertificate()
         {
-            return new X509Certificate2(ReadProtectedPfx(_rootCaPath, RootEntropy), CertPassword);
+            var pfx = ReadProtectedPfx(_rootCaPath, RootEntropy);
+            try
+            {
+                return X509CertificateLoader.LoadPkcs12(pfx, CertPassword);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pfx);
+            }
         }
 
         /// <summary>
@@ -123,14 +137,23 @@ namespace WSAppBak.Services
                 }
                 finally
                 {
+                    ZeroUnmanaged(output.pbData, output.cbData);
                     LocalFree(output.pbData);
                 }
             }
             finally
             {
+                ZeroUnmanaged(input.pbData, data.Length);
+                ZeroUnmanaged(entropy.pbData, entropyBytes.Length);
                 Marshal.FreeHGlobal(input.pbData);
                 Marshal.FreeHGlobal(entropy.pbData);
             }
+        }
+
+        private static void ZeroUnmanaged(IntPtr pointer, int length)
+        {
+            for (var i = 0; i < length; i++)
+                Marshal.WriteByte(pointer, i, 0);
         }
 
         private static byte[] DpapiProtect(byte[] data, byte[] entropy) => DpapiProtected(true, data, entropy);
@@ -162,17 +185,25 @@ namespace WSAppBak.Services
             {
                 try
                 {
-                    using var cached = new X509Certificate2(ReadProtectedPfx(leafPath, LeafEntropy), CertPassword);
-                    using var root = LoadRootCertificate();
-                    var subjectOk = string.IsNullOrEmpty(publisherSubject) ||
-                        string.Equals(cached.Subject, publisherSubject, StringComparison.OrdinalIgnoreCase);
-                    var issuerOk = string.Equals(cached.Issuer, root.Subject, StringComparison.OrdinalIgnoreCase);
-                    var validityOk = cached.NotBefore <= DateTime.Now && cached.NotAfter > DateTime.Now;
-
-                    if (subjectOk && issuerOk && validityOk)
+                    var pfx = ReadProtectedPfx(leafPath, LeafEntropy);
+                    try
                     {
-                        progress?.Report($"Using existing leaf certificate: {certName}");
-                        return leafPath;
+                        using var cached = X509CertificateLoader.LoadPkcs12(pfx, CertPassword);
+                        using var root = LoadRootCertificate();
+                        var subjectOk = string.IsNullOrEmpty(publisherSubject) ||
+                            string.Equals(cached.Subject, publisherSubject, StringComparison.OrdinalIgnoreCase);
+                        var issuerOk = string.Equals(cached.Issuer, root.Subject, StringComparison.OrdinalIgnoreCase);
+                        var validityOk = cached.NotBefore <= DateTime.Now && cached.NotAfter > DateTime.Now;
+
+                        if (subjectOk && issuerOk && validityOk)
+                        {
+                            progress?.Report($"Using existing leaf certificate: {certName}");
+                            return leafPath;
+                        }
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(pfx);
                     }
                 }
                 catch { /* 损坏或无法读取的缓存视为失效 */ }
@@ -192,20 +223,32 @@ namespace WSAppBak.Services
         {
             var pfx = ReadProtectedPfx(leafPath, LeafEntropy);
             var tempPath = Path.Combine(Path.GetTempPath(), $"WSAppBak_Sign_{Guid.NewGuid():N}.pfx");
-            File.WriteAllBytes(tempPath, pfx);
-            return tempPath;
+            try
+            {
+                File.WriteAllBytes(tempPath, pfx);
+                return tempPath;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pfx);
+            }
         }
 
         public void CleanupSigningCertificate(string tempPath)
         {
             try
             {
-                if (!string.IsNullOrEmpty(tempPath) && File.Exists(tempPath))
+                if (string.IsNullOrEmpty(tempPath) || !File.Exists(tempPath)) return;
+
+                // 就地覆写并刷盘，避免重建文件留下原明文数据块。
+                using (var fs = new FileStream(tempPath, FileMode.Open, FileAccess.Write, FileShare.None))
                 {
-                    var zeros = new byte[new FileInfo(tempPath).Length];
-                    File.WriteAllBytes(tempPath, zeros);
-                    File.Delete(tempPath);
+                    var zeros = new byte[fs.Length];
+                    fs.Write(zeros, 0, zeros.Length);
+                    fs.Flush(true);
+                    CryptographicOperations.ZeroMemory(zeros);
                 }
+                File.Delete(tempPath);
             }
             catch { }
         }
@@ -228,8 +271,8 @@ namespace WSAppBak.Services
                         .ToList();
                     foreach (var cert in matches)
                     {
-                        store.Remove(cert);
-                        removed++;
+                        try { store.Remove(cert); removed++; }
+                        finally { cert.Dispose(); }
                     }
                 }
                 catch { /* 存储不存在或无权限时跳过 */ }
@@ -274,12 +317,33 @@ namespace WSAppBak.Services
             var keyParams = sourceRsa.ExportParameters(true);
             using var exportableRsa = new RSACryptoServiceProvider();
             exportableRsa.ImportParameters(keyParams);
+            ZeroRsaParameters(keyParams);
 
             var rawCert = certificate.Export(X509ContentType.Cert);
-            using var certNoKey = new X509Certificate2(rawCert);
+            using var certNoKey = X509CertificateLoader.LoadCertificate(rawCert);
             using var certWithKey = certNoKey.CopyWithPrivateKey(exportableRsa);
             var pfxBytes = certWithKey.Export(X509ContentType.Pfx, ""); // 无密码
-            await File.WriteAllBytesAsync(pfxPath, pfxBytes);
+            try
+            {
+                await File.WriteAllBytesAsync(pfxPath, pfxBytes);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(pfxBytes);
+            }
+        }
+
+        private static void ZeroRsaParameters(RSAParameters parameters)
+        {
+            foreach (var buffer in new[]
+            {
+                parameters.D, parameters.P, parameters.Q,
+                parameters.DP, parameters.DQ, parameters.InverseQ
+            })
+            {
+                if (buffer != null)
+                    CryptographicOperations.ZeroMemory(buffer);
+            }
         }
 
         private async Task CreateRootCertificateAsync()
@@ -363,6 +427,12 @@ namespace WSAppBak.Services
 
         private async Task EnsureRootCertificateInstalledAsync(IProgress<string> progress = null)
         {
+            if (SkipTrustStoreInstallation)
+            {
+                IsRootCertificateMachineTrusted = false;
+                return;
+            }
+
             using var rootCert = LoadRootCertificate();
 
             // 只安装到 LocalMachine\Root：
@@ -386,8 +456,15 @@ namespace WSAppBak.Services
                     machineStore.Open(OpenFlags.ReadWrite);
                     var existing = machineStore.Certificates.Find(
                         X509FindType.FindByThumbprint, rootCert.Thumbprint, false);
-                    if (existing.Count == 0)
-                        machineStore.Add(rootCert);
+                    try
+                    {
+                        if (existing.Count == 0)
+                            machineStore.Add(rootCert);
+                    }
+                    finally
+                    {
+                        foreach (X509Certificate2 cert in existing) cert.Dispose();
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -423,8 +500,10 @@ namespace WSAppBak.Services
                 using var rootCert = LoadRootCertificate();
                 using var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine);
                 store.Open(OpenFlags.ReadOnly);
-                return store.Certificates.Find(
-                    X509FindType.FindByThumbprint, rootCert.Thumbprint, false).Count > 0;
+                var found = store.Certificates.Find(
+                    X509FindType.FindByThumbprint, rootCert.Thumbprint, false);
+                try { return found.Count > 0; }
+                finally { foreach (X509Certificate2 cert in found) cert.Dispose(); }
             }
             catch
             {
@@ -481,13 +560,116 @@ namespace WSAppBak.Services
         public async Task RegenerateRootCertificateAsync(IProgress<string> progress = null)
         {
             progress?.Report("Regenerating root CA certificate...");
+
+            // 先记下旧根证书：新根生成后必须把旧的从系统信任存储中移除，
+            // 否则机器/用户存储会不断累积已废弃的 CA。
+            var oldRoots = FindWsAppBakRootThumbprints();
+
             if (File.Exists(_rootCaPath)) File.Delete(_rootCaPath);
             if (Directory.Exists(_leafCertDir))
             {
                 Directory.Delete(_leafCertDir, true);
                 Directory.CreateDirectory(_leafCertDir);
             }
+
             await InitializeAsync(progress);
+            await RemoveOldRootsAsync(oldRoots, progress);
+            RefreshMachineTrustStatus();
+        }
+
+        private static List<(StoreLocation Location, string Thumbprint)> FindWsAppBakRootThumbprints()
+        {
+            var result = new List<(StoreLocation, string)>();
+            foreach (var location in new[] { StoreLocation.CurrentUser, StoreLocation.LocalMachine })
+            {
+                try
+                {
+                    using var store = new X509Store(StoreName.Root, location);
+                    store.Open(OpenFlags.ReadOnly);
+                    foreach (var cert in store.Certificates.Cast<X509Certificate2>())
+                    {
+                        try
+                        {
+                            if (string.Equals(cert.Subject, RootCaSubject, StringComparison.OrdinalIgnoreCase))
+                                result.Add((location, cert.Thumbprint));
+                        }
+                        finally { cert.Dispose(); }
+                    }
+                }
+                catch { }
+            }
+            return result.Distinct().ToList();
+        }
+
+        private async Task RemoveOldRootsAsync(
+            List<(StoreLocation Location, string Thumbprint)> oldRoots,
+            IProgress<string> progress)
+        {
+            foreach (var (location, thumbprint) in oldRoots.Where(r => r.Location == StoreLocation.CurrentUser))
+            {
+                try
+                {
+                    using var store = new X509Store(StoreName.Root, StoreLocation.CurrentUser);
+                    store.Open(OpenFlags.ReadWrite);
+                    var found = store.Certificates.Find(
+                        X509FindType.FindByThumbprint, thumbprint, false);
+                    try
+                    {
+                        foreach (X509Certificate2 cert in found)
+                            store.Remove(cert);
+                    }
+                    finally { foreach (X509Certificate2 cert in found) cert.Dispose(); }
+                }
+                catch (Exception ex)
+                {
+                    progress?.Report($"Warning: could not remove old root CA from CurrentUser\\Root: {ex.Message}");
+                }
+            }
+
+            var machineThumbprints = oldRoots
+                .Where(r => r.Location == StoreLocation.LocalMachine)
+                .Select(r => r.Thumbprint)
+                .Distinct()
+                .ToList();
+            if (machineThumbprints.Count == 0) return;
+
+            if (!IsAdministrator)
+            {
+                progress?.Report("Removing the old root CA from LocalMachine\\Root requires elevation.");
+                var list = string.Join(",", machineThumbprints.Select(t => $"'{t}'"));
+                var script =
+                    $"$t=@({list}); " +
+                    "$s=New-Object System.Security.Cryptography.X509Certificates.X509Store('Root','LocalMachine'); " +
+                    "$s.Open('ReadWrite'); " +
+                    "$f=@($s.Certificates | Where-Object { $t -contains $_.Thumbprint }); " +
+                    "foreach($c in $f){ $s.Remove($c) }; $s.Close()";
+                var psi = new ProcessStartInfo("powershell.exe",
+                    $"-NoProfile -ExecutionPolicy Bypass -Command \"{script}\"")
+                {
+                    UseShellExecute = true,
+                    Verb = "runas"
+                };
+                using var process = Process.Start(psi);
+                if (process != null)
+                    await process.WaitForExitAsync();
+                return;
+            }
+
+            using (var store = new X509Store(StoreName.Root, StoreLocation.LocalMachine))
+            {
+                store.Open(OpenFlags.ReadWrite);
+                foreach (var thumbprint in machineThumbprints)
+                {
+                    var found = store.Certificates.Find(
+                        X509FindType.FindByThumbprint, thumbprint, false);
+                    try
+                    {
+                        foreach (X509Certificate2 cert in found)
+                            store.Remove(cert);
+                    }
+                    finally { foreach (X509Certificate2 cert in found) cert.Dispose(); }
+                }
+            }
         }
 
         public X509Certificate2 GetRootCertificateInfo()
@@ -501,7 +683,7 @@ namespace WSAppBak.Services
             if (!File.Exists(_rootCaPath)) return false;
             try
             {
-                var cert = LoadRootCertificate();
+                using var cert = LoadRootCertificate();
                 return cert.NotAfter > DateTime.Now;
             }
             catch { return false; }

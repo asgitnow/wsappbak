@@ -29,8 +29,8 @@ WSAppBak 是 WinUI 3 桌面程序，用于提取已安装的 Windows App (MSIX/A
 ### 3. WinUI 解包运行
 原版需打包为 MSIX 才能运行（依赖 Visual Studio 的 `DesktopBridge` targets）。改进后：
 
-- `Bootstrap.Initialize(0x10008)` + `ComWrappersSupport.InitializeComWrappers()` 初始化 Windows App Runtime
-- 通过 `dotnet build /p:Platform=x64 /p:RuntimeIdentifier=win10-x64` 直接编译运行
+- `Bootstrap.Initialize(0x20007)` + `ComWrappersSupport.InitializeComWrappers()` 初始化 Windows App Runtime
+- 通过 `dotnet build /p:Platform=x64` 直接编译运行
 - 无需 Visual Studio，无 MSIX 打包约束
 
 ### 4. CLI 调试模式
@@ -59,10 +59,16 @@ WSAppBak.exe --cli --folder "C:\path\manifest-folder" --output "C:\out"
 
 ```powershell
 dotnet restore WSAppBak\WSAppBak\WSAppBak.csproj
-dotnet build WSAppBak\WSAppBak\WSAppBak.csproj /p:Platform=x64 /p:RuntimeIdentifier=win10-x64
+dotnet build WSAppBak\WSAppBak\WSAppBak.csproj /p:Platform=x64
 ```
 
-输出：`bin\x64\Debug\net6.0-windows10.0.19041.0\win10-x64\WSAppBak.exe`
+输出：`bin\x64\Debug\net11.0-windows10.0.19041.0\WSAppBak.exe`
+
+## 单元测试
+
+```powershell
+dotnet run --project tests\WSAppBak.Tests\WSAppBak.Tests.csproj
+```
 
 ## 部署已签名包
 
@@ -82,14 +88,12 @@ Add-AppxPackage path\to\output.appx
 
 ## 技术栈
 
-- WinUI 3 (Windows App SDK 1.8)
-- .NET 6.0
-- WSTools: MakeAppx.exe / SignTool.exe / MakeCert.exe / Pvk2Pfx.exe
+- WinUI 3 (Windows App SDK 2.7.2)
+- .NET 11
+- WSTools: MakeAppx.exe / SignTool.exe（Windows SDK BuildTools 10.0.26100.9457）
 - 证书：`System.Security.Cryptography.X509Certificates`
 
 ## Todo
 
-- 增加自定义输出位置支持
-- 更新依赖，从基于已停止支持的 .NET 6.0 开发的原项目迁移到 .NET 11
 - 增加多语言支持
 - 增加`.msixvc` / `.xvc` 格式的自动解密后重打包支持（需微软账户有对应游戏）

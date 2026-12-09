@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Threading.Tasks;
@@ -86,14 +87,7 @@ namespace WSAppBak.Services
 
             using var archive = ZipFile.OpenRead(filePath);
             foreach (var entry in archive.Entries)
-            {
-                var entryPath = Path.Combine(workingDir, entry.FullName);
-                var entryDir = Path.GetDirectoryName(entryPath);
-                if (!string.IsNullOrEmpty(entryDir))
-                    Directory.CreateDirectory(entryDir);
-                if (!entry.FullName.EndsWith("/"))
-                    entry.ExtractToFile(entryPath, true);
-            }
+                ExtractEntry(entry, workingDir);
 
             var source = new PackageSource
             {
@@ -125,14 +119,7 @@ namespace WSAppBak.Services
             // 解 bundle
             using var archive = ZipFile.OpenRead(bundlePath);
             foreach (var entry in archive.Entries)
-            {
-                var entryPath = Path.Combine(extractDir, entry.FullName);
-                var entryDir = Path.GetDirectoryName(entryPath);
-                if (!string.IsNullOrEmpty(entryDir))
-                    Directory.CreateDirectory(entryDir);
-                if (!entry.FullName.EndsWith("/"))
-                    entry.ExtractToFile(entryPath, true);
-            }
+                ExtractEntry(entry, extractDir);
 
             // 找匹配当前 CPU 架构的 msix
             var arch = RuntimeInformation.ProcessArchitecture switch
@@ -162,14 +149,7 @@ namespace WSAppBak.Services
 
             using var innerArchive = ZipFile.OpenRead(innerMsix);
             foreach (var entry in innerArchive.Entries)
-            {
-                var entryPath = Path.Combine(workingDir, entry.FullName);
-                var entryDir = Path.GetDirectoryName(entryPath);
-                if (!string.IsNullOrEmpty(entryDir))
-                    Directory.CreateDirectory(entryDir);
-                if (!entry.FullName.EndsWith("/"))
-                    entry.ExtractToFile(entryPath, true);
-            }
+                ExtractEntry(entry, workingDir);
 
             var source = new PackageSource
             {
@@ -181,6 +161,50 @@ namespace WSAppBak.Services
             };
 
             return Task.FromResult(source);
+        }
+
+        /// <summary>
+        /// 安全解压单个 ZIP 条目：拒绝绝对路径、盘符、父目录跳转和非法文件名，
+        /// 并在写入前再次校验规范化后的完整路径仍位于目标目录内（防止 Zip Slip）。
+        /// </summary>
+        internal static void ExtractEntry(ZipArchiveEntry entry, string destinationRoot)
+        {
+            var name = entry.FullName.Replace('\\', '/');
+            var isDirectory = name.EndsWith("/", StringComparison.Ordinal);
+            var segments = name.Split('/');
+            var parts = new List<string>();
+
+            for (var i = 0; i < segments.Length; i++)
+            {
+                var segment = segments[i];
+                if (segment.Length == 0 && i == segments.Length - 1)
+                    continue; // 目录条目的结尾斜杠
+                if (segment.Length == 0 || segment == "." || segment == ".." ||
+                    segment.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                    throw new InvalidDataException($"Unsafe zip entry: {entry.FullName}");
+                parts.Add(segment);
+            }
+
+            if (parts.Count == 0)
+                throw new InvalidDataException($"Unsafe zip entry: {entry.FullName}");
+
+            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destinationRoot));
+            var rootPrefix = root + Path.DirectorySeparatorChar;
+            var target = Path.GetFullPath(Path.Combine(root, Path.Combine(parts.ToArray())));
+
+            if (!target.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Unsafe zip entry: {entry.FullName}");
+
+            if (isDirectory)
+            {
+                Directory.CreateDirectory(target);
+                return;
+            }
+
+            var dir = Path.GetDirectoryName(target);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+            entry.ExtractToFile(target, true);
         }
 
         /// <summary>

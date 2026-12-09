@@ -24,6 +24,7 @@ namespace WSAppBak.Models
             var name = package.DisplayName;
             var installedLocation = package.InstalledLocation;
             var id = package.Id;
+            var version = id?.Version;
 
             return new InstalledApp
             {
@@ -31,7 +32,9 @@ namespace WSAppBak.Models
                 InstalledPath = installedLocation?.Path,
                 PackageFullName = id?.FullName,
                 Publisher = id?.Publisher,
-                Version = $"{id.Version.Major}.{id.Version.Minor}.{id.Version.Build}.{id.Version.Revision}",
+                Version = version == null
+                    ? null
+                    : $"{version.Value.Major}.{version.Value.Minor}.{version.Value.Build}.{version.Value.Revision}",
                 ProcessorArchitecture = id?.Architecture.ToString(),
                 AppName = id?.Name
             };

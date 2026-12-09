@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0-windows10.0.19041.0</TargetFramework>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AssemblyName>WSAppBak.Tests</AssemblyName>
+    <RootNamespace>WSAppBak.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="PathSafetyTests.cs" />
+    <Compile Include="PackageSourceTests.cs" />
+    <Compile Include="CertificateServiceTests.cs" />
+    <Compile Include="TestStubs.cs" />
+    <Compile Include="ValidationTests.cs" />
+    <Compile Include="..\..\WSAppBak\WSAppBak\Services\PackageProcessingService.cs" Link="Source\PackageProcessingService.cs" />
+    <Compile Include="..\..\WSAppBak\WSAppBak\Services\AppPackageService.cs" Link="Source\AppPackageService.cs" />
+    <Compile Include="..\..\WSAppBak\WSAppBak\Services\PackageSource.cs" Link="Source\PackageSource.cs" />
+    <Compile Include="..\..\WSAppBak\WSAppBak\Services\CertificateService.cs" Link="Source\CertificateService.cs" />
+    <Compile Include="..\..\WSAppBak\WSAppBak\Models\WSAppInfo.cs" Link="Source\WSAppInfo.cs" />
+  </ItemGroup>
+</Project>
