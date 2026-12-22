@@ -373,6 +373,9 @@ portfolio/
 WSAppBak/docs/
 WSAppBak/_ref/
 
+# Fetched by WSAppBak/fetch-gdktools.ps1 (StoreKeys + XvdTool.Streaming, not committed)
+WSAppBak/WSAppBak/GDKTools/
+
 # Accidental shell artifact
 WSAppBak/System.Collections.Specialized.OrderedDictionary
 

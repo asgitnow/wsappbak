@@ -144,10 +144,20 @@ namespace WSAppBak
             Console.WriteLine($"[CLI] Publisher: {app.Publisher}");
             Console.WriteLine($"[CLI] Version: {app.Version}");
 
-            // Step 1: Create PackageSource
+            // Step 1: Create PackageSource（含 GDK 自动判定）
             Console.WriteLine("[CLI] Step 1: Creating PackageSource...");
-            var source = await PackageSource.FromInstalledAppAsync(app,
-                new Progress<string>(m => Console.WriteLine($"  {m}")));
+            PackageSource source;
+            if (IsGdkInstalledApp(app))
+            {
+                Console.WriteLine("[CLI] GDK / Game Pass game detected (MicrosoftGame.config present).");
+                source = await PackageSource.FromInstalledGdkAppAsync(app,
+                    new Progress<string>(m => Console.WriteLine($"  {m}")));
+            }
+            else
+            {
+                source = await PackageSource.FromInstalledAppAsync(app,
+                    new Progress<string>(m => Console.WriteLine($"  {m}")));
+            }
             Console.WriteLine($"[CLI]   WorkingDirectory: {source.WorkingDirectory}");
             Console.WriteLine($"[CLI]   ManifestPath: {source.ManifestPath}");
             Console.WriteLine($"[CLI]   Manifest exists: {File.Exists(source.ManifestPath)}");
@@ -163,6 +173,7 @@ namespace WSAppBak
                 Repackage = true,
                 Sign = true
             };
+            ApplyGdkOptionsIfNeeded(source, options);
 
             var result = await processing.ProcessAsync(source, options,
                 new Progress<string>(m => Console.WriteLine($"  {m}")));
@@ -199,6 +210,7 @@ namespace WSAppBak
                 Repackage = true,
                 Sign = true
             };
+            ApplyGdkOptionsIfNeeded(source, options);
 
             var result = await processing.ProcessAsync(source, options,
                 new Progress<string>(m => Console.WriteLine($"  {m}")));
@@ -233,6 +245,7 @@ namespace WSAppBak
                 Repackage = true,
                 Sign = true
             };
+            ApplyGdkOptionsIfNeeded(source, options);
 
             var result = await processing.ProcessAsync(source, options,
                 new Progress<string>(m => Console.WriteLine($"  {m}")));
@@ -241,6 +254,43 @@ namespace WSAppBak
                 Console.WriteLine($"[CLI] SUCCESS: {result.OutputFilePath}");
             else
                 Console.WriteLine($"[CLI] FAILED: {result.Message}");
+        }
+
+        private static bool IsGdkInstalledApp(InstalledApp app)
+        {
+            try
+            {
+                return !string.IsNullOrWhiteSpace(app?.InstalledPath) &&
+                       File.Exists(Path.Combine(app.InstalledPath, "MicrosoftGame.config"));
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// GDK / MSIXVC 输入自动套用清单改写：删 GDK-only 属性、改 Identity Name 防撞车、
+        /// 入口改指游戏本体、去 appLicensing。
+        /// </summary>
+        private static void ApplyGdkOptionsIfNeeded(PackageSource source, ProcessingOptions options)
+        {
+            if (source.SourceType != PackageSourceType.GdkInstalled &&
+                source.SourceType != PackageSourceType.Msixvc)
+                return;
+
+            options.RemoveGdkOnlyAttributes = true;
+            options.RemoveAppLicensing = true;
+            if (string.IsNullOrWhiteSpace(options.CustomPackageName))
+                options.CustomPackageName = ManifestSanitizerService.BackupNameFor(
+                    source.WorkingDirectory, source.PackageName);
+
+            var gameConfig = Path.Combine(source.WorkingDirectory, "MicrosoftGame.config");
+            if (File.Exists(gameConfig))
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(
+                    File.ReadAllText(gameConfig), @"<Executable\b[^>]*\bName=""([^""]+)""",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (m.Success)
+                    options.EntryExecutable = m.Groups[1].Value;
+            }
         }
 
         private static void LogCrash(string message)

@@ -20,11 +20,18 @@ WSAppBak 是 WinUI 3 桌面程序，用于提取已安装的 Windows App (MSIX/A
 | 输入 | 方式 |
 |------|------|
 | 已安装应用 | 从 `PackageManager` + `Package.Id` 读取元数据，MakeAppx 直接打包原始目录 |
+| 已安装 GDK 游戏（自动识别） | 包身份提取受保护 `.exe`、清单改写后重打包 |
 | `.appx/.msix` 文件 | ZipFile 解压到工作目录 → 打包 |
 | `.appxbundle/.msixbundle` | 解包 → 按 `RuntimeInformation.ProcessArchitecture` 匹配架构 → 提取内层 msix → 打包 |
 | 文件夹（含 AppxManifest.xml） | 直接引用 → 打包 |
+| `.msixvc` 文件 | 按账号在线取 CIK 解密容器 + 清单改写 → 重打包 |
 
-> **`.msixvc` / `.xvc` 暂时不受支持**
+### 2.1 GDK / MSIXVC 重打包支持
+
+- **已安装 GDK 游戏**自动识别：所有 `*.exe` 经包身份提为明文，其余文件原样拷贝；随后通过清单改写实现离线可运行。
+- **离线 `.msixvc`** 按当前账号在线取内容密钥（CIK），并按 key ID 永久缓存到 `%LOCALAPPDATA%\WSAppBak\CikCache\Cik\`；每次请求现取新鲜设备令牌。若容器不是商店当前版本（不签发密钥 / key ID 不匹配），会提示下载最新的离线文件。
+- 清单改写是最小字符串级替换（保留命名空间前缀与注释）。
+- 注意：部分游戏打包后可正常游玩，部分实现与 Xbox 存在耦合的则可能存在异常，需要单独修复；大体积游戏的打包需要较大的硬盘和内存。
 
 ### 3. WinUI 解包运行
 原版需打包为 MSIX 才能运行（依赖 Visual Studio 的 `DesktopBridge` targets）。改进后：
@@ -58,6 +65,9 @@ WSAppBak.exe --cli --folder "C:\path\manifest-folder" --output "C:\out"
 ## 构建
 
 ```powershell
+# 首次：下载 GDK / MSIXVC 辅助工具（StoreKeys.Cli + XvdTool.Streaming）
+PowerShell -File WSAppBak\fetch-gdktools.ps1
+
 dotnet restore WSAppBak\WSAppBak\WSAppBak.csproj
 dotnet build WSAppBak\WSAppBak\WSAppBak.csproj /p:Platform=x64
 ```
@@ -86,6 +96,11 @@ Add-AppxPackage path\to\output.appx
 
 本项目修改自 [MadCkull/WSAppBak: A WinUi based tool to crack Windows Applications](https://github.com/MadCkull/WSAppBak)
 
+GDK / MSIXVC 辅助工具（由 `WSAppBak\fetch-gdktools.ps1` 下载，不随仓库提交）：
+
+- [rtm516/StoreKeys](https://github.com/rtm516/StoreKeys)：按当前微软账号在线取内容密钥（CIK）（GPL-3.0）
+- [LukeFZ/XvdTool.Streaming](https://github.com/LukeFZ/XvdTool.Streaming)：XVD / MSIXVC 容器解密与解包（基于 [emoose/xvdtool](https://github.com/emoose/xvdtool)）
+
 ## 技术栈
 
 - WinUI 3 (Windows App SDK 2.7.2)
@@ -96,4 +111,5 @@ Add-AppxPackage path\to\output.appx
 ## Todo
 
 - 增加多语言支持
-- 增加`.msixvc` / `.xvc` 格式的自动解密后重打包支持（需微软账户有对应游戏）
+- 增加 `.msixvc2` 支持
+- 增加多输出文件格式支持

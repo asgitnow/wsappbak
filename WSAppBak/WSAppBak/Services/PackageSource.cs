@@ -14,7 +14,9 @@ namespace WSAppBak.Services
     /// </summary>
     public enum PackageSourceType
     {
-        InstalledApp,   // 已安装应用
+        InstalledApp,   // 已安装应用（普通 UWP/MSIX）
+        GdkInstalled,   // 已安装 GDK/Game Pass 游戏（包身份提明文 exe 后的工作副本）
+        Msixvc,         // 离线 .msixvc 容器（在线取 CIK + XvdTool 解包后的工作副本）
         PackageFile,    // .appx/.msix 文件
         Folder          // 包含 AppxManifest.xml 的文件夹
     }
@@ -64,6 +66,55 @@ namespace WSAppBak.Services
         }
 
         /// <summary>
+        /// 从已安装的 GDK / Game Pass 游戏创建包源：
+        /// 借包身份把所有 *.exe 提成明文，其余文件普通拷贝，产出可打包的明文工作目录。
+        /// 返回明文工作目录 + 查询到的 PFN/AppId（供诊断）。
+        /// </summary>
+        public static async Task<PackageSource> FromInstalledGdkAppAsync(
+            InstalledApp app,
+            IProgress<string> progress = null,
+            bool autoSanitize = true)
+        {
+            if (app == null || string.IsNullOrWhiteSpace(app.InstalledPath))
+                throw new InvalidOperationException("No installed path for this app.");
+
+            progress?.Report($"Preparing GDK package: {app.Name}");
+            var query = await GdkPayloadExtractor.QueryPackageAsync(
+                app.PackageFullName, Path.Combine(app.InstalledPath, "AppxManifest.xml"), progress);
+
+            // 执行前确认磁盘空间并选盘：源目录总大小 + 余量，装不下直接停止。
+            var needed = DiskSpaceGuard.GetDirectorySize(query.InstallLocation);
+            progress?.Report($"Source size: {DiskSpaceGuard.FormatBytes(needed)}; checking free disk space...");
+            var workingDir = await DiskSpaceGuard.PickWorkingDirAsync(
+                "GDK_" + SanitizeFileName(app.AppName ?? app.Name) + "_" + Guid.NewGuid().ToString("N").Substring(0, 8),
+                needed, "extracting the installed GDK game", progress);
+
+            var extractor = new GdkPayloadExtractor();
+            var res = await extractor.ExtractAsync(query.Pfn, query.AppId, query.InstallLocation, workingDir, progress);
+            if (!res.Success)
+            {
+                try { Directory.Delete(workingDir, true); } catch { }
+                throw new InvalidOperationException(res.Message);
+            }
+
+            var manifestPath = Path.Combine(workingDir, "AppxManifest.xml");
+            if (!File.Exists(manifestPath))
+            {
+                try { Directory.Delete(workingDir, true); } catch { }
+                throw new InvalidOperationException("AppxManifest.xml not found in extracted GDK directory.");
+            }
+
+            return new PackageSource
+            {
+                SourcePath = app.InstalledPath,
+                WorkingDirectory = workingDir,
+                SourceType = PackageSourceType.GdkInstalled,
+                PackageName = app.AppName ?? app.Name,
+                _needCleanup = true
+            };
+        }
+
+        /// <summary>
         /// 从 .appx/.msix 文件创建包源 — 解压到工作目录
         /// 对 .msixbundle/.appxbundle 自动提取当前架构的内层包
         /// </summary>
@@ -74,7 +125,9 @@ namespace WSAppBak.Services
             var ext = Path.GetExtension(filePath).ToLowerInvariant();
             if (ext == ".msixbundle" || ext == ".appxbundle")
                 return FromBundleAsync(filePath, progress);
-            if (ext == ".msixvc" || ext == ".xvc")
+            if (ext == ".msixvc")
+                return FromMsixvcAsync(filePath, progress);
+            if (ext == ".xvc")
                 throw new InvalidOperationException(BuildXvcDiagnostic(filePath));
 
             progress?.Report($"Extracting package file: {Path.GetFileName(filePath)}");
@@ -99,6 +152,28 @@ namespace WSAppBak.Services
             };
 
             return Task.FromResult(source);
+        }
+
+        /// <summary>
+        /// 从离线 .msixvc 容器创建包源：在线按账号取 CIK（含永久缓存与新鲜令牌）
+        /// 并用 XvdTool 解出明文目录，再复用现有打包签名链路。
+        /// </summary>
+        public static async Task<PackageSource> FromMsixvcAsync(
+            string filePath, IProgress<string> progress = null)
+        {
+            var result = await new MsixvcCikService().ExtractAsync(filePath, progress);
+            if (!result.Success)
+                throw new InvalidOperationException(result.Message);
+
+            var packageName = Path.GetFileNameWithoutExtension(filePath);
+            return new PackageSource
+            {
+                SourcePath = filePath,
+                WorkingDirectory = result.WorkingDirectory,
+                SourceType = PackageSourceType.Msixvc,
+                PackageName = packageName,
+                _needCleanup = true
+            };
         }
 
         /// <summary>
@@ -244,9 +319,9 @@ namespace WSAppBak.Services
         public void Cleanup() => Dispose();
 
         /// <summary>
-        /// 对 .msixvc/.xvc（XVD 容器）生成诊断信息。
-        /// MSIXVC 是微软商店游戏交付用的 XVD 虚拟磁盘格式（头部签名 "msft-xvd"），
-        /// 不是 ZIP 结构的 .msix/.appx；数据区由商店许可体系加密，无法离线解包。
+        /// 对 .xvc（Xbox 主机 XVD 容器）生成拒绝诊断。
+        /// .msixvc 已走在线 CIK 解包链路（FromMsixvcAsync）；.xvc 是主机格式，
+        /// PC 身份被许可服务拒绝（DeviceNameNotHexBinary），不支持。
         /// </summary>
         private static string BuildXvcDiagnostic(string filePath)
         {
@@ -256,7 +331,7 @@ namespace WSAppBak.Services
                 var header = new byte[0x400];
                 int read = fs.Read(header, 0, header.Length);
 
-                // MSIXVC 布局：前 0x200 字节为外层头部，0x200 起为 XVD 头（"msft-xvd"）
+                // XVD 布局：前 0x200 字节为外层头部，0x200 起为 XVD 头（"msft-xvd"）
                 bool isXvd = read >= 0x208 &&
                              header[0x200] == (byte)'m' && header[0x201] == (byte)'s' &&
                              header[0x202] == (byte)'f' && header[0x203] == (byte)'t' &&
@@ -265,18 +340,16 @@ namespace WSAppBak.Services
 
                 if (isXvd)
                 {
-                    return $"'{Path.GetFileName(filePath)}' is an MSIXVC/XVD container " +
-                        "(signature 'msft-xvd' found at offset 0x200), not a ZIP-based .msix/.appx. " +
-                        "Its data region is encrypted by the Microsoft Store licensing system and " +
-                        "cannot be extracted offline. Install the app via Microsoft Store / Xbox app, " +
-                        "then back it up with --installed instead.";
+                    return $"'{Path.GetFileName(filePath)}' is an XVC (Xbox console) container " +
+                        "(signature 'msft-xvd' found at offset 0x200), not a PC .msixvc package. " +
+                        "Console XVC content keys are wrapped by console ODK keys and are not issued " +
+                        "to a PC identity, so .xvc is not supported.";
                 }
             }
             catch { /* 诊断失败时回落到通用错误 */ }
 
-            return $"'{Path.GetFileName(filePath)}' is an MSIXVC/XVC package (XVD container, " +
-                "not ZIP-based .msix/.appx) and cannot be processed by this tool. " +
-                "Use --installed to back up the app after installing it via Microsoft Store / Xbox app.";
+            return $"'{Path.GetFileName(filePath)}' is an XVC (Xbox console) container, " +
+                "not a supported .msixvc package. .xvc is not supported.";
         }
 
         private static string SanitizeFileName(string name)

@@ -124,7 +124,9 @@ namespace WSAppBak.Tests
             }
             catch (InvalidOperationException ex)
             {
-                Program.Check(ex.Message.Contains("msft-xvd"), "XVD signature detected in diagnostic");
+                Program.Check(ex.Message.Contains("Not an MSIXVC/XVD container") ||
+                              ex.Message.Contains("Could not read encryption key IDs"),
+                    "XVD container rejected without CIK tools / malformed header");
             }
 
             var genericPath = Path.Combine(root, "unknown.xvc");

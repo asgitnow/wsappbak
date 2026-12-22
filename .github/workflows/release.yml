@@ -25,6 +25,10 @@ jobs:
         with:
           dotnet-version: 11.0.x
 
+      - name: Fetch GDKTools
+        shell: pwsh
+        run: ./WSAppBak/fetch-gdktools.ps1
+
       - name: Restore
         run: dotnet restore WSAppBak/WSAppBak/WSAppBak.csproj
 

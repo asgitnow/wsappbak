@@ -118,6 +118,13 @@
     <Manifest Include="$(ApplicationManifest)" />
   </ItemGroup>
 
+  <!-- GDK/MSIXVC 工具链：StoreKeys.Cli.exe（在线取 CIK）+ XvdTool.Streaming.exe（解 XVD 容器） -->
+  <ItemGroup>
+    <Content Include="GDKTools\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
   <ItemGroup>
     <Content Update="Assets\WSAppBak_Preview.png">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

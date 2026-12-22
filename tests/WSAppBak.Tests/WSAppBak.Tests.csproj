@@ -15,9 +15,15 @@
     <Compile Include="CertificateServiceTests.cs" />
     <Compile Include="TestStubs.cs" />
     <Compile Include="ValidationTests.cs" />
+    <Compile Include="ManifestSanitizerTests.cs" />
+    <Compile Include="DiskSpaceGuardTests.cs" />
     <Compile Include="..\..\WSAppBak\WSAppBak\Services\PackageProcessingService.cs" Link="Source\PackageProcessingService.cs" />
     <Compile Include="..\..\WSAppBak\WSAppBak\Services\AppPackageService.cs" Link="Source\AppPackageService.cs" />
     <Compile Include="..\..\WSAppBak\WSAppBak\Services\PackageSource.cs" Link="Source\PackageSource.cs" />
+    <Compile Include="..\..\WSAppBak\WSAppBak\Services\ManifestSanitizerService.cs" Link="Source\ManifestSanitizerService.cs" />
+    <Compile Include="..\..\WSAppBak\WSAppBak\Services\GdkPayloadExtractor.cs" Link="Source\GdkPayloadExtractor.cs" />
+    <Compile Include="..\..\WSAppBak\WSAppBak\Services\MsixvcCikService.cs" Link="Source\MsixvcCikService.cs" />
+    <Compile Include="..\..\WSAppBak\WSAppBak\Services\DiskSpaceGuard.cs" Link="Source\DiskSpaceGuard.cs" />
     <Compile Include="..\..\WSAppBak\WSAppBak\Services\CertificateService.cs" Link="Source\CertificateService.cs" />
     <Compile Include="..\..\WSAppBak\WSAppBak\Models\WSAppInfo.cs" Link="Source\WSAppInfo.cs" />
   </ItemGroup>

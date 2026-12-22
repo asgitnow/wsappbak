@@ -15,6 +15,8 @@ namespace WSAppBak.Tests
             PackageSourceTests.Run();
             CertificateServiceTests.Run();
             ValidationTests.Run();
+            ManifestSanitizerTests.Run();
+            DiskSpaceGuardTests.Run();
 
             Console.WriteLine();
             Console.WriteLine($"Passed: {Passed}, Failed: {Failures.Count}");

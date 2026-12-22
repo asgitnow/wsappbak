@@ -68,7 +68,7 @@
                 <TextBlock Text="Or load from file:" Style="{StaticResource BodyTextBlockStyle}"/>
                 <StackPanel Orientation="Horizontal" Spacing="10">
                     <Button x:Name="OpenPackageButton"
-                            Content="Open .appx/.msix"
+                            Content="Open .appx/.msix/.msixvc"
                             Command="{x:Bind ViewModel.OpenPackageCommand}"
                             IsEnabled="{x:Bind ViewModel.IsControlsEnabled, Mode=OneWay}"/>
                     <Button x:Name="OpenFolderButton"

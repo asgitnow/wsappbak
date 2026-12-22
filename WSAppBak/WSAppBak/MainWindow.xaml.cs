@@ -43,6 +43,28 @@ namespace WSAppBak
             ViewModel.RequestOpenPackageFile += async (s, e) => await OpenPackageFileAsync();
             ViewModel.RequestOpenPackageFolder += async (s, e) => await OpenPackageFolderAsync();
 
+            // 换盘确认：默认工作盘空间不足时，弹 OK / Cancel 对话框让用户确认是否换到其它盘。
+            DiskSpaceGuard.ConfirmDriveSwitchAsync = async request =>
+            {
+                try
+                {
+                    var dialog = new ContentDialog
+                    {
+                        XamlRoot = Content.XamlRoot,
+                        Title = "Switch working drive?",
+                        Content = $"{request.FromRoot.TrimEnd('\\')} does not have enough free space " +
+                                  $"for {request.Context} (needs about {DiskSpaceGuard.FormatBytes(request.RequiredBytes)}).\n\n" +
+                                  $"Use {request.TargetRoot.TrimEnd('\\')} " +
+                                  $"({DiskSpaceGuard.FormatBytes(request.TargetFreeBytes)} free) as the working drive instead?",
+                        PrimaryButtonText = "OK",
+                        CloseButtonText = "Cancel",
+                        DefaultButton = ContentDialogButton.Primary
+                    };
+                    return await dialog.ShowAsync() == ContentDialogResult.Primary;
+                }
+                catch { return false; }
+            };
+
             // Basic window setup
             var hWnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
             var windowId = Win32Interop.GetWindowIdFromWindow(hWnd);
@@ -63,6 +85,7 @@ namespace WSAppBak
             filePicker.FileTypeFilter.Add(".msix");
             filePicker.FileTypeFilter.Add(".appxbundle");
             filePicker.FileTypeFilter.Add(".msixbundle");
+            filePicker.FileTypeFilter.Add(".msixvc");
 
             var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
             WinRT.Interop.InitializeWithWindow.Initialize(filePicker, hwnd);

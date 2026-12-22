@@ -245,8 +245,14 @@ namespace WSAppBak.ViewModels
                 }
                 else if (SelectedApp != null)
                 {
-                    source = await PackageSource.FromInstalledAppAsync(SelectedApp,
-                        new Progress<string>(msg => InfoText = msg));
+                    // 自动判别 GDK / Game Pass 游戏：已安装目录含 MicrosoftGame.config。
+                    // 无需用户开关——搜索/选中已安装应用这一条入口同时覆盖普通 UWP 与 GDK。
+                    if (IsGdkInstalledApp(SelectedApp))
+                        source = await PackageSource.FromInstalledGdkAppAsync(SelectedApp,
+                            new Progress<string>(msg => InfoText = msg));
+                    else
+                        source = await PackageSource.FromInstalledAppAsync(SelectedApp,
+                            new Progress<string>(msg => InfoText = msg));
                 }
                 else
                 {
@@ -260,6 +266,26 @@ namespace WSAppBak.ViewModels
                     Repackage = true,
                     Sign = true
                 };
+
+                // GDK 输入（包身份提取或离线 .msixvc）自动启用清单改写：
+                // 删 GDK-only 属性、改 Identity Name 防撞车、入口改指游戏本体、去 appLicensing。
+                if (source.SourceType == PackageSourceType.GdkInstalled ||
+                    source.SourceType == PackageSourceType.Msixvc)
+                {
+                    options.RemoveGdkOnlyAttributes = true;
+                    options.RemoveAppLicensing = true;
+                    if (string.IsNullOrWhiteSpace(options.CustomPackageName))
+                        options.CustomPackageName = ManifestSanitizerService.BackupNameFor(
+                            source.WorkingDirectory, source.PackageName);
+                    var gameConfig = Path.Combine(source.WorkingDirectory, "MicrosoftGame.config");
+                    if (File.Exists(gameConfig))
+                    {
+                        var m = System.Text.RegularExpressions.Regex.Match(
+                            File.ReadAllText(gameConfig), @"<Executable\b[^>]*\bName=""([^""]+)""",
+                            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                        if (m.Success) options.EntryExecutable = m.Groups[1].Value;
+                    }
+                }
 
                 var result = await _processingService.ProcessAsync(source, options,
                     new Progress<string>(msg => InfoText = msg));
@@ -297,6 +323,19 @@ namespace WSAppBak.ViewModels
         private void OpenPackageFolder()
         {
             RequestOpenPackageFolder?.Invoke(this, EventArgs.Empty);
+        }
+
+        /// <summary>
+        /// 已安装应用是否为 GDK / Game Pass 游戏：安装目录含 MicrosoftGame.config。
+        /// </summary>
+        private static bool IsGdkInstalledApp(InstalledApp app)
+        {
+            try
+            {
+                return !string.IsNullOrWhiteSpace(app?.InstalledPath) &&
+                       File.Exists(Path.Combine(app.InstalledPath, "MicrosoftGame.config"));
+            }
+            catch { return false; }
         }
 
         /// <summary>

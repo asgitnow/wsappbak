@@ -14,6 +14,12 @@ namespace WSAppBak.Services
         public bool Sign { get; set; } = true;
         public string CustomPublisher { get; set; }
         public string CustomVersion { get; set; }
+
+        // GDK / Store 清单改写开关（作用于工作目录中的 AppxManifest.xml）
+        public bool RemoveGdkOnlyAttributes { get; set; }
+        public string CustomPackageName { get; set; }
+        public string EntryExecutable { get; set; }
+        public bool RemoveAppLicensing { get; set; }
     }
 
     public class ProcessingResult
@@ -86,6 +92,27 @@ namespace WSAppBak.Services
                 var appInfo = await ReadManifestAsync(source);
                 appInfo.OutputPath = outputPath;
 
+                // GDK 清单改写（最小字符串级，落盘到工作目录；MakeAppx 读的是磁盘文件）。
+                // 必须在打包前执行，且改了 Identity Name 后要同步 appInfo.Name 供输出校验。
+                if (options.RemoveGdkOnlyAttributes ||
+                    !string.IsNullOrWhiteSpace(options.CustomPackageName) ||
+                    !string.IsNullOrWhiteSpace(options.EntryExecutable) ||
+                    options.RemoveAppLicensing)
+                {
+                    progress?.Report("Sanitizing app manifest...");
+                    var effectiveName = new ManifestSanitizerService().Sanitize(
+                        source.WorkingDirectory,
+                        new ManifestSanitizerService.Options
+                        {
+                            RemoveGdkOnlyAttributes = options.RemoveGdkOnlyAttributes,
+                            CustomPackageName = options.CustomPackageName,
+                            EntryExecutable = options.EntryExecutable,
+                            RemoveAppLicensing = options.RemoveAppLicensing
+                        });
+                    if (!string.IsNullOrEmpty(effectiveName))
+                        appInfo.Name = effectiveName;
+                }
+
                 if (!string.IsNullOrEmpty(options.CustomPublisher))
                     appInfo.Publisher = options.CustomPublisher;
                 if (!string.IsNullOrEmpty(options.CustomVersion))
@@ -94,6 +121,11 @@ namespace WSAppBak.Services
                 string outputFilePath;
                 if (options.Repackage)
                 {
+                    // 打包前确认输出盘剩余空间（appx 大小与工作目录同量级），装不下直接停止
+                    var inputBytes = DiskSpaceGuard.GetDirectorySize(source.WorkingDirectory);
+                    progress?.Report($"Checking output drive free space (need about {DiskSpaceGuard.FormatBytes(inputBytes)})...");
+                    DiskSpaceGuard.EnsureFreeSpace(outputPath, inputBytes, "repackaging output");
+
                     progress?.Report("Repackaging...");
                     outputFilePath = await _appPackageService.CreateAppxPackageAsync(appInfo, msg => progress?.Report(msg));
                 }

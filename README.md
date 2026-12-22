@@ -22,11 +22,18 @@ The original tool supported installed applications only. All of the following in
 | Input | Handling |
 |-------|----------|
 | Installed app | Metadata read from `PackageManager` + `Package.Id`; the original directory is packed with MakeAppx |
+| Installed GDK game (auto-detected) | Protected `.exe` files extracted via package identity, manifest sanitized, then repacked |
 | `.appx` / `.msix` file | Extracted with `ZipFile`, then repacked |
 | `.appxbundle` / `.msixbundle` | Unpacked → architecture matched via `RuntimeInformation.ProcessArchitecture` → inner MSIX extracted → repacked |
 | Folder containing `AppxManifest.xml` | Used directly → repacked |
+| `.msixvc` file | Container decrypted via online CIK fetch from your account + XvdTool, manifest sanitized, then repacked |
 
-> **`.msixvc` / `.xvc` are not supported yet.**
+### 2.1 GDK / MSIXVC repack support
+
+- **Installed GDK games** are auto-detected: all `*.exe` are extracted via package identity, other files are copied as-is, then repacked after manifest sanitization so the package runs offline.
+- **Offline `.msixvc`** fetches the content key (CIK) online for the current account, cached permanently by key ID under `%LOCALAPPDATA%\WSAppBak\CikCache\Cik\`; a fresh device token is fetched per request. If the container is not the current Store version (no key issued / key ID mismatch), the app tells you to obtain the latest file.
+- Manifest edits are minimal string-level replacements (namespace prefixes and comments preserved).
+- Note: some games run normally after repacking, while titles coupled to Xbox services may still misbehave and need individual fixes. Packaging large games requires large disk space and memory.
 
 ### 3. Unpackaged WinUI execution
 
@@ -60,6 +67,9 @@ For `.msixbundle` / `.appxbundle`, the tool detects the local CPU architecture (
 ## Build
 
 ```powershell
+# First time: fetch the GDK/MSIXVC helper tools (StoreKeys.Cli + XvdTool.Streaming)
+PowerShell -File WSAppBak\fetch-gdktools.ps1
+
 dotnet restore WSAppBak\WSAppBak\WSAppBak.csproj
 dotnet build WSAppBak\WSAppBak\WSAppBak.csproj /p:Platform=x64
 ```
@@ -88,6 +98,11 @@ Add-AppxPackage path\to\output.appx
 
 This project is a modified version of [MadCkull/WSAppBak: A WinUi based tool to crack Windows Applications](https://github.com/MadCkull/WSAppBak).
 
+GDK / MSIXVC helper tools (downloaded by `WSAppBak\fetch-gdktools.ps1`, not committed):
+
+- [rtm516/StoreKeys](https://github.com/rtm516/StoreKeys) — online content key (CIK) fetch from your Microsoft account (GPL-3.0)
+- [LukeFZ/XvdTool.Streaming](https://github.com/LukeFZ/XvdTool.Streaming) — XVD / MSIXVC container decryption and extraction (based on [emoose/xvdtool](https://github.com/emoose/xvdtool))
+
 ## Tech stack
 
 - WinUI 3 (Windows App SDK 2.7.2)
@@ -98,4 +113,5 @@ This project is a modified version of [MadCkull/WSAppBak: A WinUi based tool to 
 ## Todo
 
 - Add multilingual support
-- Add automatic decryption and repackaging support for `.msixvc` / `.xvc` (requires a Microsoft account that owns the game)
+- Add `.msixvc2` support
+- Add multiple output file format support
