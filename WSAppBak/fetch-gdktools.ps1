@@ -83,7 +83,8 @@ if (-not $Force -and (Test-Path $xvdToolExe) -and (Test-Path (Join-Path $dest 'X
         Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpDir -Force
         $inner = Join-Path $tmpDir 'win-x64'
         if (-not (Test-Path $inner)) { $inner = $tmpDir }
-        Copy-Item -Path (Join-Path $inner '*') -Destination $dest -Recurse -Force
+        # Only root-level files; language satellite subdirectories would trigger PRI warnings.
+        Get-ChildItem -LiteralPath $inner -File | Copy-Item -Destination $dest -Force
         if (-not (Test-Path $xvdToolExe)) { throw "XvdTool.Streaming.exe was not extracted." }
     }
     finally {

@@ -24,12 +24,13 @@ WSAppBak 是 WinUI 3 桌面程序，用于提取已安装的 Windows App (MSIX/A
 | `.appx/.msix` 文件 | ZipFile 解压到工作目录 → 打包 |
 | `.appxbundle/.msixbundle` | 解包 → 按 `RuntimeInformation.ProcessArchitecture` 匹配架构 → 提取内层 msix → 打包 |
 | 文件夹（含 AppxManifest.xml） | 直接引用 → 打包 |
-| `.msixvc` 文件 | 按账号在线取 CIK 解密容器 + 清单改写 → 重打包 |
+| `.msixvc` 文件（MSIXVC / MSIXVC2） | 按账号在线取 CIK 解密容器 + 清单改写 → 重打包 |
 
 ### 2.1 GDK / MSIXVC 重打包支持
 
 - **已安装 GDK 游戏**自动识别：所有 `*.exe` 经包身份提为明文，其余文件原样拷贝；随后通过清单改写实现离线可运行。
 - **离线 `.msixvc`** 按当前账号在线取内容密钥（CIK），并按 key ID 永久缓存到 `%LOCALAPPDATA%\WSAppBak\CikCache\Cik\`；每次请求现取新鲜设备令牌。若容器不是商店当前版本（不签发密钥 / key ID 不匹配），会提示下载最新的离线文件。
+- **MSIXVC2** 与 `.msixvc` 共用扩展名，但采用 ZIP 容器（含 `XboxPackage.cbor`）；自动识别后用 `XvdTool.Streaming` v2.0.1 的 `msixvc2 info` / `msixvc2 extract` 解包，CIK 按 `ContentId` 在线获取并缓存到 `%LOCALAPPDATA%\WSAppBak\CikCache\Cik2\`。
 - 清单改写是最小字符串级替换（保留命名空间前缀与注释）。
 - 注意：部分游戏打包后可正常游玩，部分实现与 Xbox 存在耦合的则可能存在异常，需要单独修复；大体积游戏的打包需要较大的硬盘和内存。
 
@@ -111,5 +112,4 @@ GDK / MSIXVC 辅助工具（由 `WSAppBak\fetch-gdktools.ps1` 下载，不随仓
 ## Todo
 
 - 增加多语言支持
-- 增加 `.msixvc2` 支持
 - 增加多输出文件格式支持

@@ -65,6 +65,20 @@ namespace WSAppBak.Services
         }
 
         /// <summary>
+        /// 识别 MSIXVC2：ZIP 容器（PK\x03\x04）且含 XboxPackage.cbor；
+        /// 原始 MSIXVC 则是 msft-xvd @0x200。两者共用 .msixvc 扩展名。
+        /// </summary>
+        public static bool TryDetectMsixvc2(string path)
+        {
+            try
+            {
+                using var archive = System.IO.Compression.ZipFile.OpenRead(path);
+                return archive.GetEntry("XboxPackage.cbor") != null;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
         /// 主入口：从一个 .msixvc 得到明文工作目录（含 AppxManifest.xml）。
         /// </summary>
         public async Task<Result> ExtractAsync(string msixvcPath, IProgress<string> progress = null)
@@ -75,6 +89,8 @@ namespace WSAppBak.Services
                 res.Message = "File not found: " + msixvcPath;
                 return res;
             }
+            if (TryDetectMsixvc2(msixvcPath))
+                return await ExtractMsixvc2Async(msixvcPath, progress);
             if (!TryReadXvdHeader(msixvcPath, out var vduid))
             {
                 res.Message = "Not an MSIXVC/XVD container ('msft-xvd' signature missing at offset 0x200).";
@@ -216,6 +232,127 @@ namespace WSAppBak.Services
             res.Success = true;
             res.WorkingDirectory = workingDir;
             res.Message = $"Extracted {exes.Length} exe(s) from MSIXVC container.";
+            return res;
+        }
+
+        /// <summary>
+        /// MSIXVC2 链路：ZIP 容器（XboxPackage.cbor），XvdTool 用 msixvc2 info/extract，
+        /// CIK 由 StoreKeys 按 ContentId 在线签发并显式传给 --cik。
+        /// </summary>
+        private async Task<Result> ExtractMsixvc2Async(string msixvcPath, IProgress<string> progress)
+        {
+            var res = new Result();
+            var storeKeys = Path.Combine(_toolsDir, "StoreKeys.Cli.exe");
+            var xvdTool = Path.Combine(_toolsDir, "XvdTool.Streaming.exe");
+            if (!File.Exists(storeKeys) || !File.Exists(xvdTool))
+            {
+                res.Message = "GDKTools missing (StoreKeys.Cli.exe / XvdTool.Streaming.exe). " +
+                              "Reinstall WSAppBak so GDKTools is present next to the executable.";
+                return res;
+            }
+
+            Directory.CreateDirectory(_cacheDir);
+            var cikDir = Path.Combine(_cacheDir, "Cik");
+            Directory.CreateDirectory(cikDir);
+            var cik2Dir = Path.Combine(_cacheDir, "Cik2");
+            Directory.CreateDirectory(cik2Dir);
+
+            // 1) msixvc2 info 读 ContentId（StoreKeys 以 ContentId 取 CIK）
+            var info = await RunToolAsync(xvdTool, "msixvc2 info \"" + msixvcPath + "\"", _cacheDir);
+            var contentIdMatch = Regex.Match(info, @"ContentId:\s*([0-9a-fA-F-]{36})");
+            if (!contentIdMatch.Success)
+            {
+                res.Message = "Could not read ContentId from MSIXVC2 info: " + info.Trim();
+                return res;
+            }
+            var contentId = contentIdMatch.Groups[1].Value.ToLowerInvariant();
+            progress?.Report($"MSIXVC2 container detected, ContentId={contentId}");
+
+            // 2) 按 ContentId 缓存 CIK，命中则离线解包
+            var cachedCik = Path.Combine(cik2Dir, contentId + ".cik");
+            if (File.Exists(cachedCik))
+            {
+                progress?.Report("CIK found in local cache; extracting offline (no network required).");
+            }
+            else
+            {
+                progress?.Report("Fetching fresh content key from your Microsoft account...");
+                var deviceJson = Path.Combine(_cacheDir, "device.json");
+                if (!File.Exists(deviceJson))
+                {
+                    await RunToolAsync(storeKeys, "devicekey --fromdevice", _cacheDir);
+                    if (!File.Exists(deviceJson))
+                        await RunToolAsync(storeKeys, "devicekey --newdevice", _cacheDir);
+                    if (!File.Exists(deviceJson))
+                    {
+                        res.Message = "Could not create a device credential (device.json). " +
+                                      "Run WSAppBak once as Administrator, or verify your network connection.";
+                        return res;
+                    }
+                }
+
+                var before = Directory.GetFiles(cikDir, "*.cik").ToHashSet(StringComparer.OrdinalIgnoreCase);
+                string cikOut = "";
+                for (var attempt = 1; attempt <= 3; attempt++)
+                {
+                    cikOut = await RunToolAsync(storeKeys, "cik \"" + contentId + "\"", _cacheDir);
+                    var fresh = Directory.GetFiles(cikDir, "*.cik")
+                        .Where(f => !before.Contains(f)).ToList();
+                    if (fresh.Count > 0 || cikOut.Contains(".cik")) break;
+                    var low = cikOut.ToLowerInvariant();
+                    var definitive =
+                        low.Contains("no keys") || low.Contains("contentidnotincatalog") ||
+                        low.Contains("not entitled") || low.Contains("invaliddeviceauthorizationtoken") ||
+                        cikOut.Contains("401");
+                    if (definitive || attempt == 3) break;
+                    await Task.Delay(1500 * attempt);
+                }
+
+                var issued = Directory.GetFiles(cikDir, "*.cik")
+                    .Where(f => !before.Contains(f))
+                    .OrderByDescending(File.GetLastWriteTimeUtc)
+                    .FirstOrDefault();
+                if (issued == null)
+                {
+                    res.NeedsLatestVersion =
+                        cikOut.Contains("ContentIdNotInCatalog", StringComparison.OrdinalIgnoreCase) ||
+                        cikOut.Contains("no keys", StringComparison.OrdinalIgnoreCase);
+                    res.Message = res.NeedsLatestVersion
+                        ? "No content key is issued for this MSIXVC2 package. It may not be the current Store " +
+                          "version or your account lacks entitlement. Update via the Xbox app and retry. " +
+                          $"Details: {cikOut.Trim()}"
+                        : "Failed to fetch content key: " + cikOut.Trim();
+                    return res;
+                }
+                File.Copy(issued, cachedCik, true);
+                progress?.Report("Content key acquired and cached for future offline use.");
+            }
+
+            // 3) 选盘并解包（msixvc2 extract 需显式 --cik）
+            var neededBytes = new FileInfo(msixvcPath).Length;
+            var workingDir = await DiskSpaceGuard.PickWorkingDirAsync(
+                "MSIXVC2_" + Guid.NewGuid().ToString("N").Substring(0, 12),
+                neededBytes, "extracting the MSIXVC2 container", progress);
+            progress?.Report("Decrypting and extracting MSIXVC2 container...");
+            var extractOut = await RunToolAsync(
+                xvdTool,
+                "msixvc2 extract \"" + msixvcPath + "\" -o \"" + workingDir + "\" --cik \"" + cachedCik + "\"",
+                _cacheDir);
+            var manifest = Path.Combine(workingDir, "AppxManifest.xml");
+            if (!File.Exists(manifest) || extractOut.Contains("Unhandled exception", StringComparison.OrdinalIgnoreCase))
+            {
+                try { Directory.Delete(workingDir, true); } catch { }
+                res.Message = "Extraction failed: " + extractOut.Trim();
+                return res;
+            }
+
+            var exes = Directory.GetFiles(workingDir, "*.exe", SearchOption.AllDirectories);
+            foreach (var exe in exes)
+                res.ExtractedExes.Add(Path.GetRelativePath(workingDir, exe));
+
+            res.Success = true;
+            res.WorkingDirectory = workingDir;
+            res.Message = $"Extracted {exes.Length} exe(s) from MSIXVC2 container.";
             return res;
         }
 

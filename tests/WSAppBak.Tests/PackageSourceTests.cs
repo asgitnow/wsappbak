@@ -20,6 +20,7 @@ namespace WSAppBak.Tests
             BundleArchitecture().GetAwaiter().GetResult();
             FolderSource();
             XvcDiagnostic();
+            Msixvc2Detection();
         }
 
         private const string Manifest =
@@ -147,6 +148,22 @@ namespace WSAppBak.Tests
             Program.Check(source.SourceType == PackageSourceType.Folder, "source type is Folder");
             source.Cleanup();
             Program.Check(Directory.Exists(folder), "Cleanup keeps user-supplied folder");
+        }
+
+        private static void Msixvc2Detection()
+        {
+            var root = TestDir.New("msixvc2");
+
+            var v2 = Path.Combine(root, "game.msixvc");
+            CreateZip(v2, ("XboxPackage.cbor", "cbor"), ("AppxManifest.xml", Manifest));
+            Program.Check(MsixvcCikService.TryDetectMsixvc2(v2), "MSIXVC2 detected via XboxPackage.cbor");
+
+            var v1 = Path.Combine(root, "old.msixvc");
+            var bytes = new byte[0x230];
+            bytes[0x200] = (byte)'m'; bytes[0x201] = (byte)'s'; bytes[0x202] = (byte)'f'; bytes[0x203] = (byte)'t';
+            bytes[0x204] = (byte)'-'; bytes[0x205] = (byte)'x'; bytes[0x206] = (byte)'v'; bytes[0x207] = (byte)'d';
+            File.WriteAllBytes(v1, bytes);
+            Program.Check(!MsixvcCikService.TryDetectMsixvc2(v1), "original MSIXVC not mistaken for MSIXVC2");
         }
 
         private static void XvcDiagnostic()

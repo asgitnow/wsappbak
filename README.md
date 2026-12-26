@@ -26,12 +26,13 @@ The original tool supported installed applications only. All of the following in
 | `.appx` / `.msix` file | Extracted with `ZipFile`, then repacked |
 | `.appxbundle` / `.msixbundle` | Unpacked → architecture matched via `RuntimeInformation.ProcessArchitecture` → inner MSIX extracted → repacked |
 | Folder containing `AppxManifest.xml` | Used directly → repacked |
-| `.msixvc` file | Container decrypted via online CIK fetch from your account + XvdTool, manifest sanitized, then repacked |
+| `.msixvc` file (MSIXVC / MSIXVC2) | Container decrypted via online CIK fetch from your account + XvdTool, manifest sanitized, then repacked |
 
 ### 2.1 GDK / MSIXVC repack support
 
 - **Installed GDK games** are auto-detected: all `*.exe` are extracted via package identity, other files are copied as-is, then repacked after manifest sanitization so the package runs offline.
 - **Offline `.msixvc`** fetches the content key (CIK) online for the current account, cached permanently by key ID under `%LOCALAPPDATA%\WSAppBak\CikCache\Cik\`; a fresh device token is fetched per request. If the container is not the current Store version (no key issued / key ID mismatch), the app tells you to obtain the latest file.
+- **MSIXVC2** shares the `.msixvc` extension but uses a ZIP container with `XboxPackage.cbor`. It is auto-detected and unpacked with `XvdTool.Streaming` v2.0.1 (`msixvc2 info` / `msixvc2 extract`), with the CIK fetched by `ContentId` and cached under `%LOCALAPPDATA%\WSAppBak\CikCache\Cik2\`.
 - Manifest edits are minimal string-level replacements (namespace prefixes and comments preserved).
 - Note: some games run normally after repacking, while titles coupled to Xbox services may still misbehave and need individual fixes. Packaging large games requires large disk space and memory.
 
@@ -113,5 +114,4 @@ GDK / MSIXVC helper tools (downloaded by `WSAppBak\fetch-gdktools.ps1`, not comm
 ## Todo
 
 - Add multilingual support
-- Add `.msixvc2` support
 - Add multiple output file format support
