@@ -12,8 +12,6 @@ namespace WSAppBak.Services
         public string OutputPath { get; set; }
         public bool Repackage { get; set; } = true;
         public bool Sign { get; set; } = true;
-        public string CustomPublisher { get; set; }
-        public string CustomVersion { get; set; }
 
         // GDK / Store 清单改写开关（作用于工作目录中的 AppxManifest.xml）
         public bool RemoveGdkOnlyAttributes { get; set; }
@@ -112,11 +110,6 @@ namespace WSAppBak.Services
                     if (!string.IsNullOrEmpty(effectiveName))
                         appInfo.Name = effectiveName;
                 }
-
-                if (!string.IsNullOrEmpty(options.CustomPublisher))
-                    appInfo.Publisher = options.CustomPublisher;
-                if (!string.IsNullOrEmpty(options.CustomVersion))
-                    appInfo.Version = options.CustomVersion;
 
                 string outputFilePath;
                 if (options.Repackage)
@@ -308,8 +301,7 @@ namespace WSAppBak.Services
                     throw new InvalidDataException("Produced package identity Name does not match the source manifest.");
                 if (identity.Attribute("Version")?.Value != expected.Version)
                     throw new InvalidDataException("Produced package identity Version does not match the source manifest.");
-                if (string.IsNullOrEmpty(options.CustomPublisher) &&
-                    identity.Attribute("Publisher")?.Value != expected.Publisher)
+                if (identity.Attribute("Publisher")?.Value != expected.Publisher)
                     throw new InvalidDataException("Produced package identity Publisher does not match the source manifest.");
             }
             catch (InvalidDataException)

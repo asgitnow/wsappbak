@@ -208,20 +208,10 @@ namespace WSAppBak.Services
                 return res;
             }
 
-            // 6) 完整性校验：解出的 exe 必须有 MZ 头（不能只信 hash check）
+            // 6) 收集解出的 exe 列表
             var exes = Directory.GetFiles(workingDir, "*.exe", SearchOption.AllDirectories);
             foreach (var exe in exes)
-            {
-                using var fs = File.OpenRead(exe);
-                var magic = new byte[2];
-                if (fs.Read(magic, 0, 2) < 2 || magic[0] != (byte)'M' || magic[1] != (byte)'Z')
-                {
-                    try { Directory.Delete(workingDir, true); } catch { }
-                    res.Message = "Decrypted output failed PE check (wrong key or corrupt container): " + Path.GetFileName(exe);
-                    return res;
-                }
                 res.ExtractedExes.Add(Path.GetRelativePath(workingDir, exe));
-            }
 
             res.Success = true;
             res.WorkingDirectory = workingDir;

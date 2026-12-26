@@ -19,9 +19,20 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 $storeKeysUrl = 'https://github.com/rtm516/StoreKeys/releases/download/7/StoreKeys.Cli.exe'
 $xvdToolUrl   = 'https://github.com/LukeFZ/XvdTool.Streaming/releases/download/v2.0.1/win-x64.zip'
 
+# SHA256 pinned to the official GitHub release assets (from the Releases API "digest" field).
+# If upstream rebuilds the same tag, update these values after verifying the new asset.
+$storeKeysSha256 = 'b4406c3b779ca29d46087b0ac150366511e94ff0916f9683c72e3c51d53ce353'
+$xvdToolZipSha256 = 'ed6dd3a14fb635c99dfefaf74b063b74261ca8b428a7a5bfed16daeae6839aed'
+
 $dest = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dest)
 $storeKeysPath = Join-Path $dest 'StoreKeys.Cli.exe'
 $xvdToolExe    = Join-Path $dest 'XvdTool.Streaming.exe'
+
+function Test-Sha256([string]$path, [string]$expected) {
+    if (-not (Test-Path -LiteralPath $path)) { return $false }
+    $actual = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
+    return $actual -eq $expected
+}
 
 function Get-RemoteFile([string]$url, [string]$out) {
     # Prefer the bundled curl.exe (Windows 10 1809+): reliable through proxies and TLS.
@@ -44,14 +55,16 @@ function Get-RemoteFile([string]$url, [string]$out) {
 New-Item -ItemType Directory -Path $dest -Force | Out-Null
 
 # 1) StoreKeys.Cli.exe
-if (-not $Force -and (Test-Path $storeKeysPath) -and ((Get-Item $storeKeysPath).Length -gt 30MB)) {
-    Write-Host "StoreKeys.Cli.exe already present, skipping."
+if (-not $Force -and (Test-Sha256 $storeKeysPath $storeKeysSha256)) {
+    Write-Host "StoreKeys.Cli.exe already present and verified, skipping."
 } else {
     Write-Host "Downloading StoreKeys.Cli.exe ..."
     Get-RemoteFile $storeKeysUrl $storeKeysPath
-    if (-not (Test-Path $storeKeysPath) -or (Get-Item $storeKeysPath).Length -lt 30MB) {
-        throw "StoreKeys.Cli.exe download failed or file too small."
+    if (-not (Test-Sha256 $storeKeysPath $storeKeysSha256)) {
+        try { Remove-Item -LiteralPath $storeKeysPath -Force -ErrorAction SilentlyContinue } catch { }
+        throw "StoreKeys.Cli.exe SHA256 mismatch (expected $storeKeysSha256). Download may be corrupted or the upstream release changed."
     }
+    Write-Host "StoreKeys.Cli.exe SHA256 verified."
 }
 
 # 2) XvdTool.Streaming (win-x64 release zip -> GDKTools)
@@ -63,6 +76,10 @@ if (-not $Force -and (Test-Path $xvdToolExe) -and (Test-Path (Join-Path $dest 'X
     $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("xvdtool_" + [Guid]::NewGuid().ToString('N'))
     try {
         Get-RemoteFile $xvdToolUrl $tmpZip
+        if (-not (Test-Sha256 $tmpZip $xvdToolZipSha256)) {
+            throw "XvdTool.Streaming win-x64.zip SHA256 mismatch (expected $xvdToolZipSha256). Download may be corrupted or the upstream release changed."
+        }
+        Write-Host "XvdTool.Streaming zip SHA256 verified."
         Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpDir -Force
         $inner = Join-Path $tmpDir 'win-x64'
         if (-not (Test-Path $inner)) { $inner = $tmpDir }

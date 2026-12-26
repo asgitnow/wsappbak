@@ -18,7 +18,7 @@ namespace WSAppBak.Services
     ///     （UnityCrashHandler64.exe / createdump.exe 不在清单却同样门控）；
     ///   - 包身份进程对明文 exe 也透明可读，拷贝字节一致。
     /// 因此策略为「枚举所有 *.exe → 全部经包身份拷贝，其余文件普通拷贝」，
-    /// 不试读分类、不依赖清单。熵/PE 校验只作提取后的完整性检查。
+    /// 不试读分类、不依赖清单；提取结果以包身份 helper 的逐文件日志为准。
     /// </summary>
     public class GdkPayloadExtractor
     {
@@ -190,19 +190,27 @@ exit 0
                 if (!File.Exists(doneFile))
                     throw new TimeoutException($"Package-identity helper did not finish within {timeoutSeconds}s.");
 
-                // 5) 校验每个 exe：存在 + MZ 头 + 头部熵 < 7.5（密文接近 8.0）
-                foreach (var rel in exeRelPaths)
+                // 5) 以 helper 逐文件日志为准判定成败
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var line in File.ReadAllLines(logFile))
                 {
-                    var dst = Path.Combine(workingDirectory, rel);
-                    if (File.Exists(dst) && LooksLikePlainPe(dst))
-                        result.ExtractedExes.Add(rel);
-                    else
-                        result.FailedExes.Add(rel);
+                    if (line.StartsWith("OK: ", StringComparison.Ordinal))
+                    {
+                        var rel = line.Substring(4).Split(" (")[0];
+                        if (seen.Add(rel)) result.ExtractedExes.Add(rel);
+                    }
+                    else if (line.StartsWith("FAIL: ", StringComparison.Ordinal))
+                    {
+                        var rel = line.Substring(6).Split(" -> ")[0];
+                        if (seen.Add(rel)) result.FailedExes.Add(rel);
+                    }
                 }
+                foreach (var rel in exeRelPaths)
+                    if (!seen.Contains(rel)) result.FailedExes.Add(rel);
 
                 if (result.FailedExes.Count > 0)
                 {
-                    result.Message = $"{result.FailedExes.Count} exe(s) failed or encrypted: " +
+                    result.Message = $"{result.FailedExes.Count} exe(s) failed to extract: " +
                                      string.Join(", ", result.FailedExes);
                     return result;
                 }
@@ -215,33 +223,6 @@ exit 0
             {
                 try { Directory.Delete(temp, true); } catch { }
             }
-        }
-
-        private static bool LooksLikePlainPe(string path)
-        {
-            try
-            {
-                using var fs = File.OpenRead(path);
-                var head = new byte[4096];
-                int n = fs.Read(head, 0, head.Length);
-                if (n < 2 || head[0] != (byte)'M' || head[1] != (byte)'Z') return false;
-                return ShannonEntropy(head, n) < 7.5;
-            }
-            catch { return false; }
-        }
-
-        private static double ShannonEntropy(byte[] data, int count)
-        {
-            var freq = new int[256];
-            for (int i = 0; i < count; i++) freq[data[i]]++;
-            double entropy = 0;
-            foreach (var f in freq)
-            {
-                if (f == 0) continue;
-                double p = (double)f / count;
-                entropy -= p * Math.Log2(p);
-            }
-            return entropy;
         }
 
         public static string ReadFirstApplicationId(string manifestPath)

@@ -15,6 +15,7 @@ namespace WSAppBak.Tests
             Console.WriteLine("[PackageSource]");
 
             SafeExtraction().GetAwaiter().GetResult();
+            RepeatedImportFreshDirectory().GetAwaiter().GetResult();
             MaliciousExtraction();
             BundleArchitecture().GetAwaiter().GetResult();
             FolderSource();
@@ -72,14 +73,45 @@ namespace WSAppBak.Tests
                 "WSAppBak", "Working", escapeName)), "no file written outside working directory");
         }
 
+        private static string ManifestFor(string arch) => Manifest.Replace(
+            "ProcessorArchitecture=\"x64\"", $"ProcessorArchitecture=\"{arch}\"");
+
+        private static async Task RepeatedImportFreshDirectory()
+        {
+            var root = TestDir.New("reuse");
+            var name = "same_name_" + Guid.NewGuid().ToString("N");
+            var path = Path.Combine(root, name + ".msix");
+            CreateZip(path, ("AppxManifest.xml", Manifest));
+
+            var first = await PackageSource.FromPackageFileAsync(path);
+            File.WriteAllText(Path.Combine(first.WorkingDirectory, "stale.txt"), "leftover");
+            var firstDir = first.WorkingDirectory;
+
+            var second = await PackageSource.FromPackageFileAsync(path);
+            Program.Check(!string.Equals(firstDir, second.WorkingDirectory, StringComparison.OrdinalIgnoreCase),
+                "same-name import gets a fresh working directory");
+            Program.Check(!File.Exists(Path.Combine(second.WorkingDirectory, "stale.txt")),
+                "stale files from previous import are not reused");
+
+            first.Cleanup();
+            second.Cleanup();
+        }
+
         private static async Task BundleArchitecture()
         {
             var root = TestDir.New("bundle");
             var innerDir = Path.Combine(root, "inner");
             Directory.CreateDirectory(innerDir);
+            var workRoot = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WSAppBak", "Working");
 
             foreach (var arch in new[] { "x64", "arm64" })
-                CreateZip(Path.Combine(innerDir, $"bundle_{arch}.msix"), ("AppxManifest.xml", Manifest));
+                CreateZip(Path.Combine(innerDir, $"bundle_{arch}.msix"), ("AppxManifest.xml", ManifestFor(arch)));
+            // 资源包：架构 neutral，含 <Resource Language=...>，必须被排除
+            CreateZip(Path.Combine(innerDir, "bundle_rs.msix"),
+                ("AppxManifest.xml", ManifestFor("neutral").Replace(
+                    "</Package>", "<Properties><Resource Language=\"en-us\" /></Properties></Package>")));
 
             var bundlePath = Path.Combine(root, "bundle_test.msixbundle");
             using (var fs = File.Create(bundlePath))
@@ -87,12 +119,21 @@ namespace WSAppBak.Tests
             {
                 foreach (var arch in new[] { "x64", "arm64" })
                     zip.CreateEntryFromFile(Path.Combine(innerDir, $"bundle_{arch}.msix"), $"bundle_{arch}.msix");
+                zip.CreateEntryFromFile(Path.Combine(innerDir, "bundle_rs.msix"), "bundle_rs.msix");
             }
+
+            var before = Directory.Exists(workRoot)
+                ? Directory.GetDirectories(workRoot, "*bundle_test*").Length : 0;
 
             var source = await PackageSource.FromPackageFileAsync(bundlePath);
             var expected = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "bundle_arm64" : "bundle_x64";
             Program.Check(source.PackageName == expected, $"architecture match selected ({expected})");
             Program.Check(File.Exists(Path.Combine(source.WorkingDirectory, "AppxManifest.xml")), "inner package extracted");
+            Program.Check(!source.PackageName.Contains("_rs"), "resource package excluded");
+
+            var after = Directory.Exists(workRoot)
+                ? Directory.GetDirectories(workRoot, "*bundle_test*").Length : 0;
+            Program.Check(after == before, "bundle intermediate directory removed");
             source.Cleanup();
         }
 

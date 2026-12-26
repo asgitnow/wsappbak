@@ -172,6 +172,14 @@ namespace WSAppBak.ViewModels
                 // 加载已安装应用
                 AllInstalledApps = await _appRetrievalService.GetInstalledAppsAsync();
             }
+            catch (Exception ex)
+            {
+                IsCertificateReady = false;
+                CertificateStatus = "Initialization failed";
+                InfoText = $"Initialization failed: {ex.Message}";
+                InfoBarSeverity = InfoBarSeverity.Error;
+                InfoBarIsOpen = true;
+            }
             finally
             {
                 IsLoadingApps = false;

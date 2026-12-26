@@ -4,6 +4,7 @@ using Microsoft.Windows.ApplicationModel.DynamicDependency;
 using System;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
 using WSAppBak.Models;
@@ -29,13 +30,15 @@ namespace WSAppBak
             try
             {
                 Bootstrap.Initialize(0x20007);
+                WinRT.ComWrappersSupport.InitializeComWrappers();
             }
             catch (Exception ex)
             {
-                LogCrash($"Bootstrap init failed: {ex.Message}");
+                FatalStartupError("WSAppBak failed to initialize",
+                    "The Windows App SDK runtime could not be initialized. " +
+                    "Make sure the Windows App Runtime is installed, then relaunch.\n\n" + ex);
+                return;
             }
-
-            WinRT.ComWrappersSupport.InitializeComWrappers();
 
             try
             {
@@ -48,9 +51,28 @@ namespace WSAppBak
             }
             catch (Exception ex)
             {
-                LogCrash($"App start failed: {ex}");
+                FatalStartupError("WSAppBak failed to start", ex.ToString());
             }
         }
+
+        /// <summary>
+        /// 初始化/启动阶段失败时，写崩溃日志并用不依赖 WinUI 的原生消息框明确告知用户，
+        /// 同时返回非零退出码，避免静默退出。
+        /// </summary>
+        private static void FatalStartupError(string title, string detail)
+        {
+            LogCrash($"{title}: {detail}");
+            Environment.ExitCode = 1;
+            try
+            {
+                MessageBoxW(IntPtr.Zero, detail, title, 0x00000010 /* MB_ICONERROR */);
+            }
+            catch { /* 无窗口环境（如服务会话）下仅保留日志与退出码 */ }
+        }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "MessageBoxW")]
+        private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
+
 
         static async Task<bool> RunCliAsync(string[] args)
         {
@@ -181,7 +203,7 @@ namespace WSAppBak
             if (result.Success)
                 Console.WriteLine($"[CLI] SUCCESS: {result.OutputFilePath}");
             else
-                Console.WriteLine($"[CLI] FAILED: {result.Message}");
+                throw new InvalidOperationException(result.Message);
         }
 
         static async Task ProcessFileAsync(string filePath, string outputPath)
@@ -218,7 +240,7 @@ namespace WSAppBak
             if (result.Success)
                 Console.WriteLine($"[CLI] SUCCESS: {result.OutputFilePath}");
             else
-                Console.WriteLine($"[CLI] FAILED: {result.Message}");
+                throw new InvalidOperationException(result.Message);
         }
 
         static async Task ProcessFolderAsync(string folderPath, string outputPath)
@@ -253,7 +275,7 @@ namespace WSAppBak
             if (result.Success)
                 Console.WriteLine($"[CLI] SUCCESS: {result.OutputFilePath}");
             else
-                Console.WriteLine($"[CLI] FAILED: {result.Message}");
+                throw new InvalidOperationException(result.Message);
         }
 
         private static bool IsGdkInstalledApp(InstalledApp app)

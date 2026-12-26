@@ -8,7 +8,7 @@ on:
 
 # Fixed product version. Update this value to cut a new release.
 env:
-  APP_VERSION: 2.0.1
+  APP_VERSION: 2.0.2
 
 jobs:
   build:

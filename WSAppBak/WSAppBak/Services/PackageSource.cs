@@ -5,6 +5,7 @@ using System.IO.Compression;
 using System.Threading.Tasks;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using WSAppBak.Models;
 
 namespace WSAppBak.Services
@@ -133,9 +134,7 @@ namespace WSAppBak.Services
             progress?.Report($"Extracting package file: {Path.GetFileName(filePath)}");
 
             var packageName = Path.GetFileNameWithoutExtension(filePath);
-            var workingDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "WSAppBak", "Working", SanitizeFileName(packageName));
+            var workingDir = NewWorkingDir(packageName);
             Directory.CreateDirectory(workingDir);
 
             using var archive = ZipFile.OpenRead(filePath);
@@ -177,7 +176,7 @@ namespace WSAppBak.Services
         }
 
         /// <summary>
-        /// 处理 bundle 文件：提取内层 .msix/.appx 并处理
+        /// 处理 bundle 文件：按架构选出主应用包并解压到唯一工作目录，中间目录用后即删。
         /// </summary>
         private static Task<PackageSource> FromBundleAsync(
             string bundlePath,
@@ -186,56 +185,167 @@ namespace WSAppBak.Services
             progress?.Report($"Extracting bundle: {Path.GetFileName(bundlePath)}");
 
             var bundleName = Path.GetFileNameWithoutExtension(bundlePath);
-            var extractDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "WSAppBak", "Working", SanitizeFileName(bundleName));
+            var extractDir = NewWorkingDir(bundleName + "_bundle");
             Directory.CreateDirectory(extractDir);
 
-            // 解 bundle
-            using var archive = ZipFile.OpenRead(bundlePath);
-            foreach (var entry in archive.Entries)
-                ExtractEntry(entry, extractDir);
-
-            // 找匹配当前 CPU 架构的 msix
-            var arch = RuntimeInformation.ProcessArchitecture switch
+            string workingDir = null;
+            try
             {
-                Architecture.Arm64 => "arm64",
-                Architecture.X64 => "x64",
-                Architecture.X86 => "x86",
-                _ => "x64"
-            };
-            var innerMsix = Directory.GetFiles(extractDir, "*.msix")
-                .Concat(Directory.GetFiles(extractDir, "*.appx"))
-                .FirstOrDefault(f => f.Contains($"_{arch}", StringComparison.OrdinalIgnoreCase))
-                ?? Directory.GetFiles(extractDir, "*.msix").FirstOrDefault()
-                ?? Directory.GetFiles(extractDir, "*.appx").FirstOrDefault();
+                using (var archive = ZipFile.OpenRead(bundlePath))
+                    foreach (var entry in archive.Entries)
+                        ExtractEntry(entry, extractDir);
 
-            if (innerMsix == null)
+                var innerMsix = SelectArchitecturePackage(extractDir, progress);
+                progress?.Report($"Found inner package: {Path.GetFileName(innerMsix)}");
+
+                var packageName = Path.GetFileNameWithoutExtension(innerMsix);
+                workingDir = NewWorkingDir(packageName);
+                Directory.CreateDirectory(workingDir);
+
+                using (var innerArchive = ZipFile.OpenRead(innerMsix))
+                    foreach (var entry in innerArchive.Entries)
+                        ExtractEntry(entry, workingDir);
+
+                var source = new PackageSource
+                {
+                    SourcePath = bundlePath,
+                    WorkingDirectory = workingDir,
+                    SourceType = PackageSourceType.PackageFile,
+                    PackageName = packageName,
+                    _needCleanup = true
+                };
+                workingDir = null; // 所有权已转交 source
+                return Task.FromResult(source);
+            }
+            catch
+            {
+                if (workingDir != null)
+                {
+                    try { Directory.Delete(workingDir, true); } catch { }
+                }
+                throw;
+            }
+            finally
+            {
+                // 中间目录含全部架构的内层包，选包后即删，避免残留与下次同名导入污染。
+                try { Directory.Delete(extractDir, true); } catch { }
+            }
+        }
+
+        private static string[] PreferredArchitectures()
+        {
+            return RuntimeInformation.ProcessArchitecture switch
+            {
+                Architecture.Arm64 => new[] { "arm64", "x64", "x86", "arm", "neutral" },
+                Architecture.Arm => new[] { "arm", "x86", "neutral" },
+                Architecture.X86 => new[] { "x86", "neutral" },
+                _ => new[] { "x64", "x86", "neutral" }
+            };
+        }
+
+        /// <summary>
+        /// 从 bundle 解压目录选出与本机兼容的主应用包：
+        /// 以 AppxBundleManifest.xml 的 Type/Architecture 为准，缺失时读内层 AppxManifest.xml；
+        /// 排除资源包，按兼容优先序选择，无匹配则明确报错而非静默取第一个。
+        /// </summary>
+        private static string SelectArchitecturePackage(string extractDir, IProgress<string> progress)
+        {
+            var candidates = Directory.GetFiles(extractDir, "*.msix", SearchOption.AllDirectories)
+                .Concat(Directory.GetFiles(extractDir, "*.appx", SearchOption.AllDirectories))
+                .ToList();
+            if (candidates.Count == 0)
                 throw new InvalidOperationException("No .msix or .appx found inside bundle.");
 
-            progress?.Report($"Found inner package: {Path.GetFileName(innerMsix)}");
-
-            // 解内层 msix 到最终工作目录
-            var packageName = Path.GetFileNameWithoutExtension(innerMsix);
-            var workingDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "WSAppBak", "Working", SanitizeFileName(packageName));
-            Directory.CreateDirectory(workingDir);
-
-            using var innerArchive = ZipFile.OpenRead(innerMsix);
-            foreach (var entry in innerArchive.Entries)
-                ExtractEntry(entry, workingDir);
-
-            var source = new PackageSource
+            var manifestEntries = ReadBundleManifestEntries(extractDir);
+            var apps = new List<(string Path, string Arch)>();
+            foreach (var path in candidates)
             {
-                SourcePath = bundlePath,
-                WorkingDirectory = workingDir,
-                SourceType = PackageSourceType.PackageFile,
-                PackageName = packageName,
-                _needCleanup = true
-            };
+                var file = Path.GetFileName(path);
+                string arch = null;
+                var isResource = file.Contains("_rs_", StringComparison.OrdinalIgnoreCase);
 
-            return Task.FromResult(source);
+                if (manifestEntries.TryGetValue(file, out var entry))
+                {
+                    isResource |= entry.Type != null &&
+                                  entry.Type.Equals("Resource", StringComparison.OrdinalIgnoreCase);
+                    arch = entry.Architecture;
+                }
+
+                if (string.IsNullOrEmpty(arch) || isResource)
+                {
+                    var inner = InspectInnerPackage(path);
+                    if (string.IsNullOrEmpty(arch)) arch = inner.Architecture;
+                    isResource |= inner.IsResource;
+                }
+
+                if (!isResource)
+                    apps.Add((path, (arch ?? "neutral").Trim().ToLowerInvariant()));
+            }
+
+            if (apps.Count == 0)
+                throw new InvalidOperationException("Bundle contains no application package (only resource packages).");
+
+            foreach (var want in PreferredArchitectures())
+            {
+                var hit = apps.FirstOrDefault(a => a.Arch == want);
+                if (hit.Path != null)
+                    return hit.Path;
+            }
+
+            throw new InvalidOperationException(
+                $"No application package in the bundle is compatible with {RuntimeInformation.ProcessArchitecture}; " +
+                $"available architectures: {string.Join(", ", apps.Select(a => a.Arch).Distinct())}.");
+        }
+
+        private static Dictionary<string, (string Type, string Architecture)> ReadBundleManifestEntries(string extractDir)
+        {
+            var map = new Dictionary<string, (string, string)>(StringComparer.OrdinalIgnoreCase);
+            var path = Path.Combine(extractDir, "AppxBundleManifest.xml");
+            if (!File.Exists(path)) return map;
+            foreach (Match m in Regex.Matches(File.ReadAllText(path), @"<Package\b([^>]*)/?>", RegexOptions.IgnoreCase))
+            {
+                var fileName = ReadXmlAttribute(m.Groups[1].Value, "FileName");
+                if (!string.IsNullOrEmpty(fileName))
+                    map[Path.GetFileName(fileName)] = (
+                        ReadXmlAttribute(m.Groups[1].Value, "Type"),
+                        ReadXmlAttribute(m.Groups[1].Value, "Architecture"));
+            }
+            return map;
+        }
+
+        private static (string Architecture, bool IsResource) InspectInnerPackage(string path)
+        {
+            try
+            {
+                using var zip = ZipFile.OpenRead(path);
+                var entry = zip.GetEntry("AppxManifest.xml") ??
+                            zip.Entries.FirstOrDefault(e =>
+                                e.FullName.Equals("AppxManifest.xml", StringComparison.OrdinalIgnoreCase));
+                if (entry == null) return (null, false);
+                using var reader = new StreamReader(entry.Open());
+                var text = reader.ReadToEnd();
+                var identity = Regex.Match(text, @"<Identity\b[^>]*>", RegexOptions.IgnoreCase);
+                var arch = identity.Success ? ReadXmlAttribute(identity.Value, "ProcessorArchitecture") : null;
+                var isResource = Regex.IsMatch(
+                    text, @"<(?:[A-Za-z0-9_]+:)?Resource\s+(?:Language|Scale|DXFeatureLevel)=",
+                    RegexOptions.IgnoreCase);
+                return (arch, isResource);
+            }
+            catch { return (null, false); }
+        }
+
+        private static string ReadXmlAttribute(string tag, string name)
+        {
+            var m = Regex.Match(tag, @"\b" + Regex.Escape(name) + @"\s*=\s*""([^""]*)""", RegexOptions.IgnoreCase);
+            return m.Success ? m.Groups[1].Value : null;
+        }
+
+        private static string NewWorkingDir(string prefix)
+        {
+            return Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "WSAppBak", "Working",
+                SanitizeFileName(prefix) + "_" + Guid.NewGuid().ToString("N").Substring(0, 12));
         }
 
         /// <summary>
